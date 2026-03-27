@@ -1,0 +1,50 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="space-y-8">
+  <div class="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
+    <div>
+      <div class="text-xs uppercase tracking-[0.24em] text-slate-500">Execution archive</div>
+      <h1 class="mt-2 text-3xl font-semibold text-white">Trade History</h1>
+      <p class="mt-2 text-sm text-slate-400">Riwayat transaksi dengan filter lokal dan export CSV yang benar-benar jalan.</p>
+    </div>
+    <div class="flex flex-wrap gap-3">
+      <button data-open-filter class="mock-button rounded-2xl border border-white/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-200">Filter</button>
+      <a href="/api/export/trades.csv" class="mock-button rounded-2xl bg-blue-500 px-4 py-2.5 text-sm font-semibold text-white">Export CSV</a>
+    </div>
+  </div>
+
+  <div class="panel rounded-3xl p-5 text-sm text-slate-400">
+    <span id="trade-filter-state" data-result="{{ filters.trade_result }}" data-strategy="{{ filters.trade_strategy }}">
+      Filter aktif: <span class="text-white">{{ filters.trade_result }}</span> / <span class="text-white">{{ filters.trade_strategy }}</span>
+    </span>
+  </div>
+
+  <div class="grid grid-cols-1 gap-5 xl:grid-cols-2">
+    {% for t in filtered_trades %}
+    <article data-trade-strategy="{{ t.strategy }}" class="panel rounded-3xl p-6">
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <div class="text-lg font-semibold text-white">{{ t.strategy }}</div>
+          <div class="mt-1 text-sm text-slate-400">{{ t.side }} • close reason: {{ t.reason }}</div>
+        </div>
+        <span class="rounded-full px-3 py-1 text-xs font-semibold {% if t.result == 'WIN' %}bg-emerald-500/15 text-emerald-300{% elif t.result == 'LOSS' %}bg-rose-500/15 text-rose-300{% else %}bg-amber-500/15 text-amber-300{% endif %}">{{ t.result }}</span>
+      </div>
+
+      <div class="mt-5 grid grid-cols-2 gap-4 text-sm">
+        <div><div class="text-slate-500">Entry</div><div class="mt-1 font-medium text-white">{{ t.entry }}</div></div>
+        <div><div class="text-slate-500">Exit</div><div class="mt-1 font-medium text-white">{{ t.exit }}</div></div>
+        <div><div class="text-slate-500">PnL</div><div class="mt-1 font-medium text-white">{{ t.pnl }}</div></div>
+        <div><div class="text-slate-500">Result</div><div class="mt-1 font-medium text-white">{{ t.result }}</div></div>
+      </div>
+
+      <div class="mt-5 flex flex-wrap gap-3 border-t border-white/5 pt-4">
+        <button data-api-action="replay_trade" data-entity-id="{{ t.strategy }}" class="mock-button rounded-2xl border border-white/10 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200">Replay</button>
+        <button data-api-action="tag_journal" data-entity-id="{{ t.strategy }}" class="mock-button rounded-2xl bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-950">Tag Journal</button>
+      </div>
+    </article>
+    {% else %}
+    <article class="panel rounded-3xl p-6 text-slate-400">Tidak ada trade yang match dengan filter saat ini.</article>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

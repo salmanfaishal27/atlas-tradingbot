@@ -1,0 +1,33 @@
+# Atlas XAUUSD Demo Dashboard
+
+Local-first FastAPI dashboard for supervised XAUUSD demo trading with MT5.
+
+## What it does
+- MT5 path discovery + handshake snapshot
+- Guarded supervised execution flow
+- Live signal engine for 4 strategies
+- Local performance analytics from saved trade/signal history
+- Local persistence only (`data/dashboard_state.json` is ignored by git)
+
+## Strategy coverage
+- Live evaluators: `BREAKOUT_RETEST_ADX`, `VWAP_PULLBACK_TREND`, `LIQUIDITY_SWEEP_SCALP`, `RANGE_FADE_VWAP`
+- Default enabled: all except `RANGE_FADE_VWAP`
+- Safety: execution still requires local supervision, approval flow, and MT5 guards
+
+## Run
+```bash
+pip install -r requirements.txt
+uvicorn app:app --reload
+```
+
+## Environment
+Copy `.env.example` to `.env` if needed. Keep real credentials, broker login, local MT5 paths, and journal data out of git.
+
+## GitHub / privacy notes
+The repo is prepared to exclude:
+- local dashboard state and journal files in `data/`
+- local memory/note folders such as `memory/`, `notes/`, and `scratch/`
+- OpenClaw local runtime files
+- `.env` and key material
+
+Before pushing, review any manually-added local notes outside those ignored folders for personal/account-identifying content.

@@ -1,0 +1,157 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="space-y-8">
+  <div class="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
+    <div>
+      <div class="text-xs uppercase tracking-[0.24em] text-slate-500">Strategy control</div>
+      <h1 class="mt-2 text-3xl font-semibold text-white">Strategies</h1>
+      <p class="mt-2 max-w-3xl text-sm text-slate-400">Stack strategy sekarang dibikin lebih jelas: mana yang scalping, mana yang intraday/non-scalping, indikator wajib vs opsional, plus default setup yang memang nyambung ke desain system XAUUSD.</p>
+    </div>
+    <div class="flex flex-wrap gap-3">
+      <a href="/indicators" class="mock-button rounded-2xl border border-white/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-200">Open Indicators</a>
+      <button data-api-action="run_backtest" class="mock-button rounded-2xl bg-blue-500 px-4 py-2.5 text-sm font-semibold text-white">Run Backtest</button>
+      <button data-api-action="save_layout" class="mock-button rounded-2xl border border-white/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-200">Save Layout</button>
+    </div>
+  </div>
+
+  <section class="panel rounded-3xl p-6">
+    <div class="grid grid-cols-1 gap-5 md:grid-cols-4">
+      <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-5">
+        <div class="text-sm text-slate-400">Active Strategies</div>
+        <div class="mt-3 text-3xl font-semibold text-white">{{ active_strategies }}</div>
+        <div class="mt-2 text-xs text-slate-500">Siap dipakai di engine</div>
+      </div>
+      <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-5">
+        <div class="text-sm text-slate-400">Scalping Setups</div>
+        <div class="mt-3 text-3xl font-semibold text-white">{{ scalping_strategy_count }}</div>
+        <div class="mt-2 text-xs text-slate-500">Execution cepat, spread harus sehat</div>
+      </div>
+      <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-5">
+        <div class="text-sm text-slate-400">Non-Scalping Setups</div>
+        <div class="mt-3 text-3xl font-semibold text-white">{{ non_scalping_strategy_count }}</div>
+        <div class="mt-2 text-xs text-slate-500">Core intraday / continuation</div>
+      </div>
+      <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-5">
+        <div class="text-sm text-slate-400">With Live Trade Data</div>
+        <div class="mt-3 text-3xl font-semibold text-white">{{ strategy_with_live_data_count }}</div>
+        <div class="mt-2 text-xs text-slate-500">Sudah punya trade history</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel rounded-3xl p-6">
+    <div class="mb-5 flex items-center justify-between gap-4">
+      <div>
+        <h2 class="text-lg font-semibold text-white">Strategy Cards</h2>
+        <p class="text-sm text-slate-400">Setiap card nunjukin klasifikasi setup, default execution model, dan pembagian indikator wajib vs opsional.</p>
+      </div>
+      <button data-api-action="add_strategy" class="mock-button rounded-2xl border border-white/10 bg-slate-900 px-4 py-2 text-sm font-medium text-slate-200">Add Strategy</button>
+    </div>
+
+    <div class="space-y-4">
+      {% for s in strategies %}
+      <article class="rounded-3xl border border-white/10 bg-slate-900/70 p-5">
+        <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div class="flex-1">
+            <div class="flex flex-wrap items-center gap-3">
+              <h3 class="text-lg font-semibold text-white">{{ s.name }}</h3>
+              <span class="rounded-full bg-blue-500/15 px-3 py-1 text-xs font-semibold text-blue-200">{{ s.market }}</span>
+              <span class="rounded-full {% if s.is_scalping %}bg-amber-500/15 text-amber-300{% else %}bg-emerald-500/15 text-emerald-300{% endif %} px-3 py-1 text-xs font-semibold">{{ s.classification }}</span>
+              <span class="rounded-full bg-fuchsia-500/15 px-3 py-1 text-xs font-semibold text-fuchsia-200">{{ s.profile_label }}</span>
+              <span data-status-for="strategy-{{ s.code }}" class="rounded-full px-2.5 py-1 text-[11px] font-semibold {% if s.enabled %}bg-emerald-500/15 text-emerald-300{% else %}bg-rose-500/15 text-rose-300{% endif %}">{% if s.enabled %}ON{% else %}OFF{% endif %}</span>
+            </div>
+            <p class="mt-2 text-sm text-slate-400">{{ s.description }}</p>
+          </div>
+          <div class="flex items-center gap-3">
+            <label class="toggle" title="Toggle {{ s.code }}">
+              <input
+                id="strategy-{{ s.code }}"
+                type="checkbox"
+                {% if s.enabled %}checked{% endif %}
+                data-toggle-kind="strategy"
+                data-code="{{ s.code }}"
+              />
+              <span class="toggle-track"></span>
+              <span class="toggle-thumb"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="mt-5 grid grid-cols-2 gap-4 text-sm md:grid-cols-6">
+          <div><div class="text-slate-500">Code</div><div class="mt-1 font-medium text-white">{{ s.code }}</div></div>
+          <div><div class="text-slate-500">Timeframe</div><div class="mt-1 font-medium text-white">{{ s.timeframe }}</div></div>
+          <div><div class="text-slate-500">Est. WR</div><div class="mt-1 font-medium text-white">{{ s.winrate }}</div></div>
+          <div><div class="text-slate-500">Realized WR</div><div class="mt-1 text-sm font-medium text-emerald-300">{{ s.realized_winrate }}</div></div>
+          <div><div class="text-slate-500">Trades</div><div class="mt-1 font-medium text-white">{{ s.trade_count }}</div></div>
+          <div><div class="text-slate-500">RR Profile</div><div class="mt-1 font-medium text-white">{{ s.rr }}</div></div>
+        </div>
+
+        <div class="mt-5 grid gap-4 lg:grid-cols-2">
+          <div class="rounded-2xl border border-white/10 bg-slate-950/60 p-4">
+            <div class="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500">Default setup</div>
+            <div class="mt-2 text-sm font-medium text-white">{{ s.default_setup }}</div>
+            <div class="mt-2 text-xs leading-5 text-slate-400">{{ s.entry_model }}</div>
+          </div>
+          <div class="rounded-2xl border border-white/10 bg-slate-950/60 p-4">
+            <div class="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500">Indicator mix</div>
+            <div class="mt-2 flex flex-wrap gap-2">
+              <span class="mini-stat">Mandatory {{ s.mandatory_count }}</span>
+              <span class="mini-stat">Optional {{ s.optional_count }}</span>
+              <span class="mini-stat">Priority {{ s.priority }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="mt-5 grid gap-4 lg:grid-cols-2">
+          <div>
+            <div class="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500">Mandatory Indicators</div>
+            <div class="mt-2 flex flex-wrap gap-2">
+              {% for item in s.mandatory_indicators %}
+              <span class="rounded-full bg-indigo-500/15 px-3 py-1 text-xs font-medium text-indigo-200">{{ item }}</span>
+              {% endfor %}
+            </div>
+          </div>
+          <div>
+            <div class="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500">Optional Indicators</div>
+            <div class="mt-2 flex flex-wrap gap-2">
+              {% for item in s.optional_indicators %}
+              <span class="rounded-full bg-slate-800 px-3 py-1 text-xs font-medium text-slate-300">{{ item }}</span>
+              {% endfor %}
+            </div>
+          </div>
+        </div>
+
+        <div class="mt-4 flex flex-wrap gap-2">
+          <span class="mini-stat">Wins {{ s.wins }}</span>
+          <span class="mini-stat">Losses {{ s.losses }}</span>
+          <span class="mini-stat">BE {{ s.break_even }}</span>
+          <span class="mini-stat">{{ s.style }}</span>
+          <span class="mini-stat">{{ s.session_bias }}</span>
+        </div>
+
+        <div class="mt-4 grid gap-4 lg:grid-cols-2">
+          <div class="rounded-2xl border border-white/10 bg-slate-950/60 p-4">
+            <div class="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500">Risk note</div>
+            <div class="mt-2 text-sm text-slate-300">{{ s.risk_note }}</div>
+          </div>
+          <div class="rounded-2xl border border-white/10 bg-slate-950/60 p-4">
+            <div class="text-xs font-semibold uppercase tracking-[0.24em] text-slate-500">Entry checklist</div>
+            <div class="mt-2 flex flex-wrap gap-2">
+              {% for item in s.entry_checklist %}
+              <span class="rounded-full bg-slate-800 px-3 py-1 text-xs font-medium text-slate-300">{{ item }}</span>
+              {% endfor %}
+            </div>
+          </div>
+        </div>
+
+        <div class="mt-5 flex flex-wrap gap-3 border-t border-white/5 pt-4">
+          <button data-editor="strategy" data-code="{{ s.code }}" class="mock-button rounded-2xl border border-white/10 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200">Edit</button>
+          <button data-api-action="duplicate_strategy" data-entity-id="{{ s.code }}" class="mock-button rounded-2xl border border-white/10 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200">Duplicate</button>
+          <button data-api-action="view_rules" data-entity-id="{{ s.code }}" class="mock-button rounded-2xl bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-950">View Rules</button>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+{% endblock %}

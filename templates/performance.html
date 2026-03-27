@@ -1,0 +1,69 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="space-y-8">
+  <div class="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
+    <div>
+      <div class="text-xs uppercase tracking-[0.24em] text-slate-500">System analytics</div>
+      <h1 class="mt-2 text-3xl font-semibold text-white">Performance</h1>
+      <p class="mt-2 text-sm text-slate-400">Snapshot performance yang tetap ringan tapi sekarang nyambung ke state trade lokal.</p>
+    </div>
+    <div class="flex flex-wrap gap-3">
+      <button data-api-action="refresh_snapshot" class="mock-button rounded-2xl border border-white/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-200">Refresh</button>
+      <button data-api-action="share_report" class="mock-button rounded-2xl bg-violet-500 px-4 py-2.5 text-sm font-semibold text-white">Share Report</button>
+    </div>
+  </div>
+
+  <div class="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
+    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Closed Trades</div><div class="mt-3 text-2xl font-semibold text-white">{{ performance.closed_trades }}</div><div class="mt-2 text-xs text-slate-500">Raw journal rows: {{ performance.total_trades }}</div></div>
+    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Win / Loss / BE</div><div class="mt-3 text-2xl font-semibold text-emerald-300">{{ performance.win_rate }}</div><div class="mt-2 text-xs text-slate-500">Loss {{ performance.loss_rate }} · BE {{ performance.break_even_rate }}</div></div>
+    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Profit Factor</div><div class="mt-3 text-2xl font-semibold text-emerald-300">{{ performance.profit_factor }}</div><div class="mt-2 text-xs text-slate-500">Gross + {{ performance.gross_profit }} · Gross - {{ performance.gross_loss }}</div></div>
+    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Average RR</div><div class="mt-3 text-2xl font-semibold text-white">{{ performance.avg_rr }}</div><div class="mt-2 text-xs text-slate-500">Expectancy R {{ performance.expectancy_r }}</div></div>
+    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Total / Avg PnL</div><div class="mt-3 text-2xl font-semibold text-emerald-300">{{ performance.total_pnl }}</div><div class="mt-2 text-xs text-slate-500">Avg {{ performance.avg_pnl }} per closed trade</div></div>
+    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Max Drawdown</div><div class="mt-3 text-2xl font-semibold text-white">{{ performance.max_drawdown }}</div><div class="mt-2 text-xs text-slate-500">Local equity curve only</div></div>
+    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Signal Executions</div><div class="mt-3 text-2xl font-semibold text-white">{{ performance.execution_count }}</div><div class="mt-2 text-xs text-slate-500">Closed signals {{ performance.signal_closed_count }}</div></div>
+    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Signal Conversion</div><div class="mt-3 text-2xl font-semibold text-white">{{ performance.signal_conversion_rate }}</div><div class="mt-2 text-xs text-slate-500">Actionable → executed from local signal history</div></div>
+    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Readiness</div><div class="mt-3 text-2xl font-semibold text-white">{{ bot_readiness_score }}%</div><div class="mt-2 text-xs text-slate-500">Data mode: {{ performance.data_freshness }}</div></div>
+  </div>
+
+  <section class="panel rounded-3xl p-6">
+    <div class="text-xs uppercase tracking-[0.24em] text-slate-500">Data notes</div>
+    <div class="mt-3 grid gap-2 text-sm text-slate-300">
+      {% for note in performance.data_notes %}
+      <div>• {{ note }}</div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="panel rounded-3xl p-6">
+    <div class="mb-5 flex items-center justify-between gap-4">
+      <div>
+        <h2 class="text-lg font-semibold text-white">Strategy Performance Cards</h2>
+        <p class="text-sm text-slate-400">Ringkasan per strategy dalam format clean.</p>
+      </div>
+      <button data-api-action="open_analytics" class="mock-button rounded-2xl border border-white/10 bg-slate-900 px-4 py-2 text-sm font-medium text-slate-200">Open Analytics</button>
+    </div>
+
+    <div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      {% for s in strategies %}
+      <article class="rounded-3xl border border-white/10 bg-slate-900/70 p-5">
+        <div class="flex items-center justify-between gap-4">
+          <div>
+            <div class="font-semibold text-white">{{ s.name }}</div>
+            <div class="mt-1 text-sm text-slate-400">{{ s.code }} • {{ s.market }}</div>
+          </div>
+          <span class="rounded-full bg-slate-800 px-3 py-1 text-xs font-semibold text-slate-300">{{ s.rr }}</span>
+        </div>
+        <div class="mt-4 grid grid-cols-2 gap-3 text-sm">
+          <div><div class="text-slate-500">Realized Winrate</div><div class="mt-1 font-medium text-white">{{ s.realized_winrate }}</div><div class="mt-1 text-xs text-slate-500">Est. baseline {{ s.winrate }}</div></div>
+          <div><div class="text-slate-500">Signal Eval</div><div class="mt-1 font-medium text-white">{{ s.signal_eval_status|upper }}</div><div class="mt-1 text-xs text-slate-500">{{ 'Live evaluator' if s.signal_eval_live else 'Scaffold only' }} · {{ s.status }}</div></div>
+        </div>
+        <div class="mt-5 flex flex-wrap gap-3 border-t border-white/5 pt-4">
+          <button data-api-action="inspect_performance" data-entity-id="{{ s.code }}" class="mock-button rounded-2xl border border-white/10 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200">Inspect</button>
+          <button data-api-action="compare_strategy" data-entity-id="{{ s.code }}" class="mock-button rounded-2xl bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-950">Compare</button>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+{% endblock %}
