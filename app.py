@@ -2624,6 +2624,112 @@ class StateStore:
         signal['updated_at'] = iso_now()
         self._append_signal_event(engine, signal, 'policy_blocked', '; '.join(record['issues']) or 'Execution policy blocked signal.', policy_limits=record['limits'])
 
+
+    def _strategy_confidence_profile(self, strategy_code: str) -> dict[str, Any]:
+        profiles = {
+            'BREAKOUT_RETEST_ADX': {'min_score': 62, 'rr_floor': 1.8, 'min_passes': 4},
+            'VWAP_PULLBACK_TREND': {'min_score': 64, 'rr_floor': 1.8, 'min_passes': 4},
+            'LIQUIDITY_SWEEP_SCALP': {'min_score': 68, 'rr_floor': 1.5, 'min_passes': 5},
+            'RANGE_FADE_VWAP': {'min_score': 66, 'rr_floor': 1.35, 'min_passes': 4},
+        }
+        return deepcopy(profiles.get(str(strategy_code or '').upper(), {'min_score': 65, 'rr_floor': 1.6, 'min_passes': 4}))
+
+    def _confidence_factor(self, *, key: str, label: str, score: float, weight: float, passed: bool, detail: str, blocking: bool = False) -> dict[str, Any]:
+        normalized = max(0.0, min(float(score), 1.0))
+        factor_weight = max(float(weight), 0.0)
+        return {
+            'key': key,
+            'label': label,
+            'score': round(normalized, 3),
+            'weight': round(factor_weight, 2),
+            'points': round(normalized * factor_weight, 2),
+            'passed': bool(passed),
+            'blocking': bool(blocking),
+            'detail': detail,
+        }
+
+    def _confidence_summary(self, *, strategy_code: str, entry: float | None, sl: float | None, tp: float | None, guard_issues: list[str], factors: list[dict[str, Any]], context: dict[str, Any] | None = None) -> dict[str, Any]:
+        profile = self._strategy_confidence_profile(strategy_code)
+        factor_list = [deepcopy(item) for item in factors if isinstance(item, dict)]
+        total_weight = sum(max(float(item.get('weight') or 0.0), 0.0) for item in factor_list)
+        earned_points = sum(max(float(item.get('points') or 0.0), 0.0) for item in factor_list)
+        confidence_pct = int(round((earned_points / total_weight) * 100.0)) if total_weight > 0 else 0
+        confidence_ratio = round(confidence_pct / 100.0, 2)
+        passed_count = sum(1 for item in factor_list if item.get('passed'))
+        blocking_factors = [item['key'] for item in factor_list if item.get('blocking') and not item.get('passed')]
+        reasons = [f"{item['label']}: {item['detail']}" for item in factor_list if item.get('passed')]
+        warnings = [f"{item['label']}: {item['detail']}" for item in factor_list if not item.get('passed')]
+        risk = abs(entry - sl) if entry is not None and sl is not None else None
+        reward = abs(tp - entry) if entry is not None and tp is not None else None
+        rr = (reward / risk) if risk and reward else None
+        rr_floor = float(profile.get('rr_floor') or 0.0)
+        if rr is not None and rr < rr_floor:
+            blocking_factors.append('rr_floor')
+            warnings.insert(0, f"RR floor: RR {rr:.2f} di bawah floor {rr_floor:.2f}.")
+        return {
+            'score': confidence_pct,
+            'ratio': confidence_ratio,
+            'min_score': int(profile.get('min_score') or 0),
+            'min_ratio': round((int(profile.get('min_score') or 0)) / 100.0, 2),
+            'min_passes': int(profile.get('min_passes') or 0),
+            'passed_count': passed_count,
+            'factor_count': len(factor_list),
+            'passes_threshold': passed_count >= int(profile.get('min_passes') or 0),
+            'rr_floor': round(rr_floor, 2),
+            'rr_ok': rr is None or rr >= rr_floor,
+            'rr': round(rr, 2) if rr is not None else None,
+            'blocking_factors': blocking_factors,
+            'factors': factor_list,
+            'reasons': reasons,
+            'warnings': warnings,
+            'guard_issues': list(guard_issues or []),
+            'context_snapshot': deepcopy(context or {}),
+        }
+
+    def _apply_confidence_gate(self, *, strategy_code: str, direction: str, entry: float | None, sl: float | None, tp: float | None, digits: int, reason: str, guard_issues: list[str], context: dict[str, Any] | None, factors: list[dict[str, Any]]) -> dict[str, Any]:
+        merged_context = deepcopy(context or {})
+        summary = self._confidence_summary(strategy_code=strategy_code, entry=entry, sl=sl, tp=tp, guard_issues=guard_issues, factors=factors, context=merged_context)
+        merged_context['confidence'] = {
+            'score': summary['score'],
+            'min_score': summary['min_score'],
+            'passed_count': summary['passed_count'],
+            'factor_count': summary['factor_count'],
+            'rr_floor': summary['rr_floor'],
+            'rr': summary['rr'],
+            'passes_threshold': summary['passes_threshold'],
+            'rr_ok': summary['rr_ok'],
+            'blocking_factors': summary['blocking_factors'],
+            'factors': summary['factors'],
+            'reasons': summary['reasons'],
+            'warnings': summary['warnings'],
+        }
+        effective_guard_issues = list(guard_issues or [])
+        if not summary['passes_threshold']:
+            effective_guard_issues.append(f"multi_factor_validation:{summary['passed_count']}/{summary['factor_count']}<min{summary['min_passes']}")
+        if not summary['rr_ok']:
+            effective_guard_issues.append(f"rr_below_floor:{summary['rr']:.2f}<{summary['rr_floor']:.2f}")
+        if summary['score'] < summary['min_score']:
+            effective_guard_issues.append(f"confidence_below_threshold:{summary['score']}<{summary['min_score']}")
+        effective_guard_issues = list(dict.fromkeys(effective_guard_issues))
+        status = 'ready' if not effective_guard_issues else 'guarded'
+        if status == 'guarded' and summary['score'] < summary['min_score']:
+            reason = f"{reason} Confidence {summary['score']}/100 masih di bawah threshold {summary['min_score']}/100, jadi signal ditahan dulu."
+        elif status == 'guarded' and not summary['passes_threshold']:
+            reason = f"{reason} Konfirmasi multi-factor belum cukup ({summary['passed_count']}/{summary['factor_count']})."
+        return self._build_signal(
+            strategy_code=strategy_code,
+            status=status,
+            reason=reason,
+            direction=direction,
+            entry=entry,
+            sl=sl,
+            tp=tp,
+            confidence=summary['ratio'],
+            guard_issues=effective_guard_issues,
+            context=merged_context,
+            digits=digits,
+        )
+
     def _build_signal(self, *, strategy_code: str, status: str, reason: str, direction: str | None = None, entry: float | None = None, sl: float | None = None, tp: float | None = None, confidence: float = 0.0, guard_issues: list[str] | None = None, context: dict[str, Any] | None = None, digits: int = 2) -> dict[str, Any]:
         risk = abs(entry - sl) if entry is not None and sl is not None else None
         reward = abs(tp - entry) if entry is not None and tp is not None else None
@@ -2741,7 +2847,6 @@ class StateStore:
         point = safe_float(profile.get('point'), 0.01)
         if len(rows) < 30:
             return self._build_signal(strategy_code='BREAKOUT_RETEST_ADX', status='waiting', reason='Candle M5 belum cukup untuk evaluasi breakout.', guard_issues=['insufficient_candles'], digits=digits)
-        closes = [float(r['close']) for r in rows]
         highs = [float(r['high']) for r in rows]
         lows = [float(r['low']) for r in rows]
         adx = self._adx_series(rows, 14)
@@ -2765,17 +2870,29 @@ class StateStore:
             guard_issues.append(f"session_filter:{session_context.get('label')}->{','.join(session_context.get('configured_sessions') or [])}")
         bullish = last_close > prior_high and last_low <= prior_high and current_adx >= 18 and current_adx >= prev_adx
         bearish = last_close < prior_low and last_high >= prior_low and current_adx >= 18 and current_adx >= prev_adx
+        context = {'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'range_high': round(prior_high, digits), 'range_low': round(prior_low, digits), 'session_context': session_context}
         if not bullish and not bearish:
-            return self._build_signal(strategy_code='BREAKOUT_RETEST_ADX', status='waiting', reason='Belum ada breakout-retest valid + ADX expand.', guard_issues=guard_issues, confidence=max(0.2, min(current_adx / 50.0, 0.55)), context={'adx': round(current_adx, 2), 'range_high': round(prior_high, digits), 'range_low': round(prior_low, digits), 'session_context': session_context}, digits=digits)
+            return self._build_signal(strategy_code='BREAKOUT_RETEST_ADX', status='waiting', reason='Belum ada breakout-retest valid + ADX expand.', guard_issues=guard_issues, confidence=max(0.2, min(current_adx / 50.0, 0.55)), context=context, digits=digits)
         direction = 'BUY' if bullish else 'SELL'
+        break_level = prior_high if bullish else prior_low
         entry = safe_float(tick.get('ask' if bullish else 'bid'), last_close)
         stop_anchor = min(last_low, float(prev['low']), prior_high) if bullish else max(last_high, float(prev['high']), prior_low)
         sl = stop_anchor - (atr_last * 0.2) if bullish else stop_anchor + (atr_last * 0.2)
         tp = entry + ((entry - sl) * 2.2) if bullish else entry - ((sl - entry) * 2.2)
-        confidence = 0.55 + min(max(current_adx - 18, 0.0) / 40.0, 0.2) + min(abs(last_close - (prior_high if bullish else prior_low)) / max(atr_last, point), 0.15)
-        status = 'ready' if not guard_issues else 'guarded'
+        break_distance = abs(last_close - break_level) / max(atr_last, point)
+        retest_depth = abs((break_level - last_low) if bullish else (last_high - break_level)) / max(atr_last, point)
+        adx_expansion = max(min((current_adx - 18.0) / 12.0, 1.0), 0.0)
+        factors = [
+            self._confidence_factor(key='session_quality', label='Session quality', score=1.0 if session_context.get('allowed', True) else 0.0, weight=15, passed=session_context.get('allowed', True), detail=f"{session_context.get('label')} {'allowed' if session_context.get('allowed', True) else 'blocked'}", blocking=True),
+            self._confidence_factor(key='spread_quality', label='Spread quality', score=max(min(1.0 - (spread_points / max(spread_guard, 1.0)), 1.0), 0.0), weight=15, passed=spread_points <= spread_guard, detail=f"{spread_points:.1f} pts vs guard {spread_guard:.1f} pts", blocking=True),
+            self._confidence_factor(key='rr_quality', label='RR floor', score=max(min((((tp - entry) if bullish else (entry - tp)) / max(abs(entry - sl), point)) / 2.4, 1.0), 0.0), weight=15, passed=True, detail='Reward masih lebih besar dari risk baseline.'),
+            self._confidence_factor(key='adx_expansion', label='ADX expansion', score=adx_expansion, weight=20, passed=current_adx >= 20 and current_adx >= prev_adx, detail=f"ADX {current_adx:.1f} vs prev {prev_adx:.1f}"),
+            self._confidence_factor(key='break_close_strength', label='Break close strength', score=max(min(break_distance / 0.9, 1.0), 0.0), weight=18, passed=break_distance >= 0.25, detail=f"Break distance {break_distance:.2f} ATR dari level"),
+            self._confidence_factor(key='retest_hold', label='Retest hold', score=max(min(1.0 - (retest_depth / 0.6), 1.0), 0.0), weight=17, passed=retest_depth <= 0.45, detail=f"Retest depth {retest_depth:.2f} ATR dari level"),
+        ]
+        context.update({'break_level': round(break_level, digits), 'break_distance_atr': round(break_distance, 2), 'retest_depth_atr': round(retest_depth, 2)})
         reason = 'Breakout level sudah di-close lalu retest masih bertahan dengan ADX naik.' if session_context.get('allowed', True) else f"Setup teknikal ada, tapi sesi {session_context.get('label')} di luar jam eksekusi yang diizinkan."
-        return self._build_signal(strategy_code='BREAKOUT_RETEST_ADX', status=status, reason=reason, direction=direction, entry=entry, sl=sl, tp=tp, confidence=confidence, guard_issues=guard_issues, context={'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'break_level': round(prior_high if bullish else prior_low, digits), 'session_context': session_context}, digits=digits)
+        return self._apply_confidence_gate(strategy_code='BREAKOUT_RETEST_ADX', direction=direction, entry=entry, sl=sl, tp=tp, digits=digits, reason=reason, guard_issues=guard_issues, context=context, factors=factors)
 
     def _evaluate_vwap_pullback_trend(self, *, rows: list[dict[str, Any]], tick: dict[str, Any], profile: dict[str, Any], spread_guard: float) -> dict[str, Any]:
         digits = int(profile.get('digits') or 2)
@@ -2794,6 +2911,7 @@ class StateStore:
         prev = rows[-2]
         last_close = closes[-1]
         current_adx = adx[-1] if adx else 0.0
+        prev_adx = adx[-2] if len(adx) > 1 else 0.0
         atr_last = atr[-1] if atr else max(highs[-1] - lows[-1], point * 50)
         spread_points = safe_float(tick.get('spread_points'), 0.0)
         session_context = latest_rows_session_context(rows, self.state.get('risk_profile', {}).get('session_filter') or [])
@@ -2806,18 +2924,31 @@ class StateStore:
         trend_down = last_close < ema20[-1] < ema50[-1] and last_close < vwap[-1]
         pullback_buy = trend_up and float(last['low']) <= max(vwap[-1], ema20[-1]) and float(prev['close']) >= ema20[-2]
         pullback_sell = trend_down and float(last['high']) >= min(vwap[-1], ema20[-1]) and float(prev['close']) <= ema20[-2]
+        context = {'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'ema20': round(ema20[-1], digits), 'ema50': round(ema50[-1], digits), 'session_context': session_context}
         if current_adx < 16 or (not pullback_buy and not pullback_sell):
-            return self._build_signal(strategy_code='VWAP_PULLBACK_TREND', status='waiting', reason='Bias trend/pullback ke VWAP belum bersih.', guard_issues=guard_issues, confidence=max(0.18, min(current_adx / 45.0, 0.58)), context={'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'ema20': round(ema20[-1], digits), 'ema50': round(ema50[-1], digits), 'session_context': session_context}, digits=digits)
+            return self._build_signal(strategy_code='VWAP_PULLBACK_TREND', status='waiting', reason='Bias trend/pullback ke VWAP belum bersih.', guard_issues=guard_issues, confidence=max(0.18, min(current_adx / 45.0, 0.58)), context=context, digits=digits)
         bullish = pullback_buy
         direction = 'BUY' if bullish else 'SELL'
         entry = safe_float(tick.get('ask' if bullish else 'bid'), last_close)
         zone = min(float(last['low']), vwap[-1], ema20[-1]) if bullish else max(float(last['high']), vwap[-1], ema20[-1])
         sl = zone - (atr_last * 0.35) if bullish else zone + (atr_last * 0.35)
         tp = entry + ((entry - sl) * 2.0) if bullish else entry - ((sl - entry) * 2.0)
-        confidence = 0.52 + min(max(current_adx - 16, 0.0) / 45.0, 0.18) + (0.08 if abs(last_close - vwap[-1]) <= atr_last * 0.8 else 0.0)
-        status = 'ready' if not guard_issues else 'guarded'
+        vwap_gap = abs(last_close - vwap[-1]) / max(atr_last, point)
+        ema_gap = abs(ema20[-1] - ema50[-1]) / max(atr_last, point)
+        continuation = abs(last_close - float(prev['close'])) / max(atr_last, point)
+        trend_bias = 1.0 if ((bullish and trend_up) or ((not bullish) and trend_down)) else 0.0
+        factors = [
+            self._confidence_factor(key='session_quality', label='Session quality', score=1.0 if session_context.get('allowed', True) else 0.0, weight=15, passed=session_context.get('allowed', True), detail=f"{session_context.get('label')} {'allowed' if session_context.get('allowed', True) else 'blocked'}", blocking=True),
+            self._confidence_factor(key='spread_quality', label='Spread quality', score=max(min(1.0 - (spread_points / max(spread_guard, 1.0)), 1.0), 0.0), weight=15, passed=spread_points <= spread_guard, detail=f"{spread_points:.1f} pts vs guard {spread_guard:.1f} pts", blocking=True),
+            self._confidence_factor(key='rr_quality', label='RR floor', score=max(min((((tp - entry) if bullish else (entry - tp)) / max(abs(entry - sl), point)) / 2.2, 1.0), 0.0), weight=15, passed=True, detail='Target masih memberi ruang continuation yang sehat.'),
+            self._confidence_factor(key='trend_alignment', label='Trend alignment', score=trend_bias * max(min(ema_gap / 0.8, 1.0), 0.0), weight=18, passed=trend_bias > 0 and ema_gap >= 0.2, detail=f"EMA gap {ema_gap:.2f} ATR, trend {'aligned' if trend_bias else 'mixed'}"),
+            self._confidence_factor(key='pullback_quality', label='Pullback quality', score=max(min(1.0 - (vwap_gap / 1.1), 1.0), 0.0), weight=17, passed=vwap_gap <= 0.9, detail=f"Distance to VWAP {vwap_gap:.2f} ATR"),
+            self._confidence_factor(key='continuation_trigger', label='Continuation trigger', score=max(min(continuation / 0.7, 1.0), 0.0), weight=10, passed=continuation >= 0.2, detail=f"Last close shift {continuation:.2f} ATR"),
+            self._confidence_factor(key='adx_strength', label='ADX strength', score=max(min((current_adx - 16.0) / 10.0, 1.0), 0.0), weight=10, passed=current_adx >= 18 and current_adx >= prev_adx, detail=f"ADX {current_adx:.1f} vs prev {prev_adx:.1f}"),
+        ]
+        context.update({'vwap_gap_atr': round(vwap_gap, 2), 'ema_gap_atr': round(ema_gap, 2), 'continuation_shift_atr': round(continuation, 2)})
         reason = 'Trend session masih sehat dan pullback kembali hormat ke VWAP/EMA zone.' if session_context.get('allowed', True) else f"Setup trend ada, tapi sesi {session_context.get('label')} di luar jam eksekusi yang diizinkan."
-        return self._build_signal(strategy_code='VWAP_PULLBACK_TREND', status=status, reason=reason, direction=direction, entry=entry, sl=sl, tp=tp, confidence=confidence, guard_issues=guard_issues, context={'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'vwap': round(vwap[-1], digits), 'ema20': round(ema20[-1], digits), 'ema50': round(ema50[-1], digits), 'session_context': session_context}, digits=digits)
+        return self._apply_confidence_gate(strategy_code='VWAP_PULLBACK_TREND', direction=direction, entry=entry, sl=sl, tp=tp, digits=digits, reason=reason, guard_issues=guard_issues, context=context, factors=factors)
 
     def _evaluate_liquidity_sweep_scalp(self, *, rows: list[dict[str, Any]], tick: dict[str, Any], profile: dict[str, Any], spread_guard: float) -> dict[str, Any]:
         digits = int(profile.get('digits') or 2)
@@ -2839,6 +2970,7 @@ class StateStore:
         last_low = lows[-1]
         prev_close = closes[-2]
         current_adx = adx[-1] if adx else 0.0
+        prev_adx = adx[-2] if len(adx) > 1 else 0.0
         atr_last = atr[-1] if atr else max(last_high - last_low, point * 40)
         spread_points = safe_float(tick.get('spread_points'), 0.0)
         session_context = latest_rows_session_context(rows, self.state.get('risk_profile', {}).get('session_filter') or [])
@@ -2849,18 +2981,30 @@ class StateStore:
             guard_issues.append(f"session_filter:{session_context.get('label')}->{','.join(session_context.get('configured_sessions') or [])}")
         sweep_sell = last_high > sweep_high and last_close < sweep_high and last_close < prev_close and last_close <= vwap[-1]
         sweep_buy = last_low < sweep_low and last_close > sweep_low and last_close > prev_close and last_close >= vwap[-1]
+        context = {'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'session_high': round(sweep_high, digits), 'session_low': round(sweep_low, digits), 'session_context': session_context}
         if current_adx < 12 or (not sweep_buy and not sweep_sell):
-            return self._build_signal(strategy_code='LIQUIDITY_SWEEP_SCALP', status='waiting', reason='Belum ada sweep liquidity yang benar-benar reclaim dan shift.', guard_issues=guard_issues, confidence=max(0.16, min(current_adx / 35.0, 0.56)), context={'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'session_high': round(sweep_high, digits), 'session_low': round(sweep_low, digits), 'session_context': session_context}, digits=digits)
+            return self._build_signal(strategy_code='LIQUIDITY_SWEEP_SCALP', status='waiting', reason='Belum ada sweep liquidity yang benar-benar reclaim dan shift.', guard_issues=guard_issues, confidence=max(0.16, min(current_adx / 35.0, 0.56)), context=context, digits=digits)
         bullish = sweep_buy
         direction = 'BUY' if bullish else 'SELL'
         entry = safe_float(tick.get('ask' if bullish else 'bid'), last_close)
         anchor = min(last_low, float(prev['low'])) if bullish else max(last_high, float(prev['high']))
         sl = anchor - (atr_last * 0.15) if bullish else anchor + (atr_last * 0.15)
         tp = entry + ((entry - sl) * 1.6) if bullish else entry - ((sl - entry) * 1.6)
-        confidence = 0.5 + min(max(current_adx - 12, 0.0) / 30.0, 0.15) + (0.1 if abs(last_close - vwap[-1]) <= atr_last else 0.0)
-        status = 'ready' if not guard_issues else 'guarded'
+        reclaim_strength = abs(last_close - (sweep_low if bullish else sweep_high)) / max(atr_last, point)
+        structure_shift = abs(last_close - prev_close) / max(atr_last, point)
+        vwap_distance = abs(last_close - vwap[-1]) / max(atr_last, point)
+        factors = [
+            self._confidence_factor(key='session_quality', label='Session quality', score=1.0 if session_context.get('allowed', True) else 0.0, weight=15, passed=session_context.get('allowed', True), detail=f"{session_context.get('label')} {'allowed' if session_context.get('allowed', True) else 'blocked'}", blocking=True),
+            self._confidence_factor(key='spread_quality', label='Spread quality', score=max(min(1.0 - (spread_points / max(spread_guard, 1.0)), 1.0), 0.0), weight=18, passed=spread_points <= spread_guard * 0.9, detail=f"{spread_points:.1f} pts vs guard {spread_guard:.1f} pts", blocking=True),
+            self._confidence_factor(key='rr_quality', label='RR floor', score=max(min((((tp - entry) if bullish else (entry - tp)) / max(abs(entry - sl), point)) / 1.8, 1.0), 0.0), weight=12, passed=True, detail='Scalp tetap harus punya room yang cukup.'),
+            self._confidence_factor(key='reclaim_quality', label='Reclaim quality', score=max(min(reclaim_strength / 0.8, 1.0), 0.0), weight=18, passed=reclaim_strength >= 0.3, detail=f"Reclaim {reclaim_strength:.2f} ATR dari swept level"),
+            self._confidence_factor(key='micro_shift', label='Micro structure shift', score=max(min(structure_shift / 0.7, 1.0), 0.0), weight=15, passed=structure_shift >= 0.25, detail=f"Shift close {structure_shift:.2f} ATR vs prev candle"),
+            self._confidence_factor(key='vwap_reclaim', label='VWAP alignment', score=max(min(1.0 - (vwap_distance / 1.0), 1.0), 0.0), weight=10, passed=vwap_distance <= 0.9, detail=f"Distance to VWAP {vwap_distance:.2f} ATR"),
+            self._confidence_factor(key='adx_support', label='ADX support', score=max(min((current_adx - 12.0) / 8.0, 1.0), 0.0), weight=12, passed=current_adx >= 14 and current_adx >= prev_adx, detail=f"ADX {current_adx:.1f} vs prev {prev_adx:.1f}"),
+        ]
+        context.update({'swept_level': round(sweep_low if bullish else sweep_high, digits), 'reclaim_strength_atr': round(reclaim_strength, 2), 'structure_shift_atr': round(structure_shift, 2), 'vwap_distance_atr': round(vwap_distance, 2)})
         reason = 'Ada sweep session extreme lalu reclaim cepat dan shift kecil mulai terbentuk.' if session_context.get('allowed', True) else f"Sweep ada, tapi sesi {session_context.get('label')} di luar jam eksekusi yang diizinkan."
-        return self._build_signal(strategy_code='LIQUIDITY_SWEEP_SCALP', status=status, reason=reason, direction=direction, entry=entry, sl=sl, tp=tp, confidence=confidence, guard_issues=guard_issues, context={'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'vwap': round(vwap[-1], digits), 'swept_level': round(sweep_low if bullish else sweep_high, digits), 'session_context': session_context}, digits=digits)
+        return self._apply_confidence_gate(strategy_code='LIQUIDITY_SWEEP_SCALP', direction=direction, entry=entry, sl=sl, tp=tp, digits=digits, reason=reason, guard_issues=guard_issues, context=context, factors=factors)
 
     def _evaluate_range_fade_vwap(self, *, rows: list[dict[str, Any]], tick: dict[str, Any], profile: dict[str, Any], spread_guard: float) -> dict[str, Any]:
         digits = int(profile.get('digits') or 2)
@@ -2894,17 +3038,29 @@ class StateStore:
             guard_issues.append('range_too_wide_for_fade')
         near_high_reject = last_high >= range_high - (atr_last * 0.15) and last_close < range_high - (atr_last * 0.08) and last_close > vwap[-1]
         near_low_reject = last_low <= range_low + (atr_last * 0.15) and last_close > range_low + (atr_last * 0.08) and last_close < vwap[-1]
+        context = {'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'range_high': round(range_high, digits), 'range_low': round(range_low, digits), 'session_context': session_context}
         if current_adx > 18 or (not near_high_reject and not near_low_reject):
-            return self._build_signal(strategy_code='RANGE_FADE_VWAP', status='waiting', reason='Market belum cukup ranging untuk fade ke VWAP.', guard_issues=guard_issues, confidence=max(0.14, 0.5 - max(current_adx - 10, 0.0) / 25.0), context={'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'range_high': round(range_high, digits), 'range_low': round(range_low, digits), 'session_context': session_context}, digits=digits)
+            return self._build_signal(strategy_code='RANGE_FADE_VWAP', status='waiting', reason='Market belum cukup ranging untuk fade ke VWAP.', guard_issues=guard_issues, confidence=max(0.14, 0.5 - max(current_adx - 10, 0.0) / 25.0), context=context, digits=digits)
         bullish = near_low_reject
         direction = 'BUY' if bullish else 'SELL'
         entry = safe_float(tick.get('ask' if bullish else 'bid'), last_close)
         sl = (range_low - atr_last * 0.18) if bullish else (range_high + atr_last * 0.18)
         tp = round_to_digits(vwap[-1], digits)
-        confidence = 0.46 + min(max(18 - current_adx, 0.0) / 40.0, 0.16) + (0.06 if abs(last_close - range_mid) >= atr_last * 0.6 else 0.0)
-        status = 'ready' if not guard_issues else 'guarded'
+        edge_distance = abs((range_low - last_low) if bullish else (last_high - range_high)) / max(atr_last, point)
+        mean_reversion_room = abs(vwap[-1] - entry) / max(atr_last, point)
+        width_score = max(min((atr_last * 4.2 - range_width) / max(atr_last * 2.2, point), 1.0), 0.0)
+        factors = [
+            self._confidence_factor(key='session_quality', label='Session quality', score=1.0 if session_context.get('allowed', True) else 0.0, weight=15, passed=session_context.get('allowed', True), detail=f"{session_context.get('label')} {'allowed' if session_context.get('allowed', True) else 'blocked'}", blocking=True),
+            self._confidence_factor(key='spread_quality', label='Spread quality', score=max(min(1.0 - (spread_points / max(spread_guard, 1.0)), 1.0), 0.0), weight=15, passed=spread_points <= spread_guard, detail=f"{spread_points:.1f} pts vs guard {spread_guard:.1f} pts", blocking=True),
+            self._confidence_factor(key='rr_quality', label='RR floor', score=max(min((((tp - entry) if bullish else (entry - tp)) / max(abs(entry - sl), point)) / 1.6, 1.0), 0.0), weight=15, passed=True, detail='Mean reversion masih punya room ke VWAP.'),
+            self._confidence_factor(key='range_quality', label='Range quality', score=width_score, weight=18, passed=range_width <= atr_last * 3.8 and current_adx <= 18, detail=f"Width {range_width / max(atr_last, point):.2f} ATR, ADX {current_adx:.1f}"),
+            self._confidence_factor(key='edge_rejection', label='Edge rejection', score=max(min(edge_distance / 0.35, 1.0), 0.0), weight=19, passed=edge_distance >= 0.08, detail=f"Reject depth {edge_distance:.2f} ATR di edge"),
+            self._confidence_factor(key='mean_reversion_room', label='Mean reversion room', score=max(min(mean_reversion_room / 1.0, 1.0), 0.0), weight=10, passed=mean_reversion_room >= 0.35, detail=f"Room ke VWAP {mean_reversion_room:.2f} ATR"),
+            self._confidence_factor(key='low_trend_pressure', label='Low trend pressure', score=max(min((18.0 - current_adx) / 8.0, 1.0), 0.0), weight=8, passed=current_adx <= 17, detail=f"ADX {current_adx:.1f}"),
+        ]
+        context.update({'range_width_atr': round(range_width / max(atr_last, point), 2), 'edge_rejection_atr': round(edge_distance, 2), 'mean_reversion_room_atr': round(mean_reversion_room, 2), 'range_mid': round(range_mid, digits)})
         reason = 'Harga reject edge range dan punya ruang mean reversion balik ke VWAP.' if session_context.get('allowed', True) else f"Fade range ada, tapi sesi {session_context.get('label')} di luar jam eksekusi yang diizinkan."
-        return self._build_signal(strategy_code='RANGE_FADE_VWAP', status=status, reason=reason, direction=direction, entry=entry, sl=sl, tp=tp, confidence=confidence, guard_issues=guard_issues, context={'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'vwap': round(vwap[-1], digits), 'range_high': round(range_high, digits), 'range_low': round(range_low, digits), 'session_context': session_context}, digits=digits)
+        return self._apply_confidence_gate(strategy_code='RANGE_FADE_VWAP', direction=direction, entry=entry, sl=sl, tp=tp, digits=digits, reason=reason, guard_issues=guard_issues, context=context, factors=factors)
 
     def _refresh_signal_engine(self, state: dict[str, Any]) -> None:
         engine = state.setdefault('signal_engine', {})

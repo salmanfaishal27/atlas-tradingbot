@@ -7,7 +7,7 @@ Local-first FastAPI dashboard for guarded XAUUSD MT5 trading with explicit DEMO/
 - Background runtime daemon (`ATLAS_RUNTIME_LOOP_SECONDS`, default 2s) so scan/trailing/runtime refresh no longer depend on page requests
 - Guarded supervised execution flow
 - Explicit DEMO/REAL operator mode with session-level Start Bot authorization for REAL auto-trading
-- Live signal engine for 4 strategies
+- Live signal engine for 4 strategies with explainable 0-100 confidence audit + multi-factor gating
 - Honest single-indicator handling: review-only, explicitly blocked from broker execution until a true per-indicator execution model exists
 - Local performance analytics from saved trade/signal history
 - Local persistence only (`data/dashboard_state.json` is ignored by git)

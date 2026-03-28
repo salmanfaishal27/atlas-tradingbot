@@ -683,6 +683,7 @@ async function openSignalModal(signalId, executeMode = false) {
   const brokerStep = formatLot(guidance?.broker_limits?.step, '0.01');
   const brokerMax = formatLot(guidance?.broker_limits?.max, '100.00');
   const planSource = signal.plan_source || null;
+  const confidenceAudit = signal?.context?.confidence || null;
   openModal({
     eyebrow: executeMode ? 'Supervised confirm' : 'Signal preview',
     title: `${signal.strategy_code} ? ${signal.direction || 'WAIT'}`,
@@ -694,6 +695,9 @@ async function openSignalModal(signalId, executeMode = false) {
           <div class="mt-2"><strong>Confirm state:</strong> ${signal.confirm_status || 'new'}</div>
           <div class="mt-2"><strong>Reason:</strong> ${signal.reason}</div>
           <div class="mt-2"><strong>Plan:</strong> entry ${signal.entry ?? '?'} | SL ${signal.sl ?? '?'} | TP ${signal.tp ?? '?'} | RR ${signal.rr ?? '?'}</div>
+          ${confidenceAudit ? `<div class="mt-2"><strong>Confidence:</strong> ${confidenceAudit.score || 0}/100 · passed ${confidenceAudit.passed_count || 0}/${confidenceAudit.factor_count || 0} · RR floor ${confidenceAudit.rr_floor ?? '?'}</div>
+          ${(confidenceAudit.reasons || []).length ? `<div class="mt-1 text-xs text-emerald-300">Pass: ${(confidenceAudit.reasons || []).slice(0, 4).join(' · ')}</div>` : ''}
+          ${(confidenceAudit.warnings || []).length ? `<div class="mt-1 text-xs text-amber-300">Watch: ${(confidenceAudit.warnings || []).slice(0, 4).join(' · ')}</div>` : ''}` : ''}
           ${planSource ? `<div class="mt-2"><strong>Plan source:</strong> ${planSource.label}</div><div class="mt-1 text-xs text-slate-400">${planSource.detail}</div>` : ''}
           <div class="mt-2 text-amber-300">${(signal.guard_issues || []).length ? `Guard issues: ${signal.guard_issues.join(', ')}` : 'No extra guard issue from evaluator.'}</div>
         </div>
