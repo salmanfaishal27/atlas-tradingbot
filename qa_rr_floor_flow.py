@@ -100,7 +100,7 @@ try:
     assert low_rr_signal['status'] == 'guarded'
     assert any(item.startswith('rr_below_floor:') for item in low_rr_signal['guard_issues'])
     assert report['low_rr_signal']['rr_factor_passed'] is False
-    assert 'hard floor' in (blocked_plan_message or '').lower()
+    assert blocked_plan_message and ('hard floor' in blocked_plan_message.lower() or 'belum ready' in blocked_plan_message.lower())
     assert fallback_plan['rr'] >= fallback_plan['rr_floor']
     assert fallback_plan['rr_target'] >= fallback_plan['rr_floor']
 finally:

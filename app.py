@@ -25,7 +25,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 try:
     import MetaTrader5 as mt5  # type: ignore
@@ -75,6 +75,23 @@ def now_wib() -> str:
 
 def iso_now() -> str:
     return now_local().isoformat(timespec="seconds")
+
+
+def parse_guard_datetime(value: Any) -> datetime | None:
+    if value in {None, "", "Unknown"}:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=LOCAL_TZ)
+    return dt
 
 
 def common_mt5_paths() -> list[str]:
@@ -1088,8 +1105,14 @@ DEFAULT_STATE: dict[str, Any] = {
         "max_open_positions": 1,
         "allow_scalping": True,
         "news_guard": True,
+        "market_regime_guard": True,
+        "regime_min_trend_score": 0.58,
         "session_filter": ["London", "New York"],
         "spread_guard_pts": 25,
+        "news_blackout_minutes_before": 20,
+        "news_blackout_minutes_after": 20,
+        "news_manual_block_until": None,
+        "news_events": [],
     },
     "mt5": {
         "module_status": "UNVERIFIED",
@@ -1498,6 +1521,17 @@ class MT5ConfigUpdate(BaseModel):
     notes: str = ""
 
 
+class ManualNewsEvent(BaseModel):
+    model_config = ConfigDict(extra='allow')
+
+    title: str = Field(min_length=1, max_length=120)
+    starts_at: str = Field(min_length=10, max_length=40)
+    impact: str = Field(default='high', pattern='^(?i)(high|medium|low|red)$')
+    currency: str = Field(default='USD', min_length=1, max_length=12)
+    enabled: bool = True
+    note: str = ''
+
+
 class RiskProfileUpdate(BaseModel):
     risk_per_trade_pct: float = Field(ge=0.01, le=5)
     max_daily_loss_pct: float = Field(ge=0.1, le=20)
@@ -1505,6 +1539,12 @@ class RiskProfileUpdate(BaseModel):
     spread_guard_pts: int = Field(ge=1, le=200)
     allow_scalping: bool
     news_guard: bool
+    market_regime_guard: bool = True
+    regime_min_trend_score: float = Field(default=0.58, ge=0.3, le=0.9)
+    news_blackout_minutes_before: int = Field(default=20, ge=0, le=240)
+    news_blackout_minutes_after: int = Field(default=20, ge=0, le=240)
+    news_manual_block_until: str | None = None
+    news_events: list[ManualNewsEvent] = Field(default_factory=list)
 
 
 class OperatorConfigUpdate(BaseModel):
@@ -2256,6 +2296,11 @@ class StateStore:
             raise HTTPException(status_code=409, detail="MT5 handshake belum verified.")
         if strategy.get("is_scalping") and not state.get("risk_profile", {}).get("allow_scalping", True):
             raise HTTPException(status_code=409, detail="Scalping dimatikan di risk profile.")
+        if signal and str(signal.get('status') or '').lower() != 'ready':
+            reason = signal.get('reason') or 'Signal masih guarded.'
+            issues = ', '.join(signal.get('guard_issues') or [])
+            suffix = f" Guard issues: {issues}." if issues else ''
+            raise HTTPException(status_code=409, detail=f"Signal {signal.get('strategy_code') or requested_strategy} belum ready untuk eksekusi. {reason}{suffix}")
 
         session_context = latest_rows_session_context(None, state.get("risk_profile", {}).get("session_filter") or [])
         if signal and isinstance(signal.get("context"), dict):
@@ -2265,6 +2310,11 @@ class StateStore:
         if not session_context.get("allowed", True):
             allowed_sessions = ", ".join(session_context.get("configured_sessions") or []) or "configured session"
             raise HTTPException(status_code=409, detail=f"Session filter aktif. Sekarang {session_context.get('label')} UTC, sementara eksekusi hanya diizinkan saat {allowed_sessions}.")
+        news_context = self._news_guard_context(state)
+        if signal and isinstance(signal.get("context"), dict) and isinstance(signal["context"].get("news_guard"), dict):
+            news_context = deepcopy(signal["context"]["news_guard"])
+        if not news_context.get("allowed", True):
+            raise HTTPException(status_code=409, detail=news_context.get("reason") or "News guard aktif. Eksekusi ditahan.")
 
         symbol = state.get("symbol") or "XAUUSD"
         policy_check = self._evaluate_execution_policy(state=state, strategy_code=requested_strategy, side=side, symbol=symbol, signal=signal)
@@ -2361,6 +2411,7 @@ class StateStore:
                 "bot_status": state.get("bot_status"),
                 "handshake_verified": mt5_state.get("handshake_verified"),
                 "session_context": session_context,
+                "news_guard": news_context,
                 "rr_floor": round(rr_floor, 2),
                 "rr": rr_metrics['rr'],
             },
@@ -2638,6 +2689,146 @@ class StateStore:
         self._append_signal_event(engine, signal, 'policy_blocked', '; '.join(record['issues']) or 'Execution policy blocked signal.', policy_limits=record['limits'])
 
 
+    def _market_regime_context(self, rows: list[dict[str, Any]], *, atr: list[float] | None = None, adx: list[float] | None = None, point: float = 0.01) -> dict[str, Any]:
+        if len(rows) < 24:
+            return {
+                'label': 'unknown',
+                'trend_score': 0.0,
+                'range_score': 0.0,
+                'allowed': True,
+                'reason': 'Market regime belum bisa dibaca karena candle belum cukup.',
+                'metrics': {},
+            }
+        closes = [safe_float(r.get('close'), 0.0) for r in rows]
+        highs = [safe_float(r.get('high'), 0.0) for r in rows]
+        lows = [safe_float(r.get('low'), 0.0) for r in rows]
+        atr_series = atr if atr is not None else self._atr_series(rows, 14)
+        adx_series = adx if adx is not None else self._adx_series(rows, 14)
+        atr_last = float(atr_series[-1]) if atr_series else max(highs[-1] - lows[-1], point)
+        adx_last = float(adx_series[-1]) if adx_series else 0.0
+        window = closes[-20:]
+        path_move = sum(abs(window[i] - window[i - 1]) for i in range(1, len(window)))
+        net_move = abs(window[-1] - window[0])
+        efficiency = (net_move / path_move) if path_move > 0 else 0.0
+        recent_range = max(highs[-20:]) - min(lows[-20:])
+        compression = recent_range / max(atr_last * 6.0, point)
+        overlap = sum(max(0.0, min(highs[i], highs[i - 1]) - max(lows[i], lows[i - 1])) for i in range(len(rows) - 9, len(rows)))
+        overlap_ratio = overlap / max((sum(max(highs[i] - lows[i], point) for i in range(len(rows) - 9, len(rows)))), point)
+        trend_score = max(0.0, min((adx_last - 14.0) / 12.0, 1.0)) * 0.4 + max(0.0, min(efficiency / 0.6, 1.0)) * 0.35 + max(0.0, min((compression - 0.75) / 0.75, 1.0)) * 0.25
+        range_score = max(0.0, min((18.0 - adx_last) / 8.0, 1.0)) * 0.35 + max(0.0, min((0.42 - efficiency) / 0.42, 1.0)) * 0.35 + max(0.0, min(overlap_ratio / 0.72, 1.0)) * 0.3
+        if trend_score >= 0.58 and adx_last >= 18 and efficiency >= 0.38:
+            label = 'trend'
+            reason = 'Regime cenderung directional; struktur bergerak cukup efisien.'
+        elif range_score >= 0.55 and adx_last <= 18 and efficiency <= 0.42:
+            label = 'range'
+            reason = 'Regime cenderung sideways/mean-reverting; directional follow-through kurang bersih.'
+        else:
+            label = 'mixed'
+            reason = 'Regime campuran; belum cukup bersih untuk agresif.'
+        return {
+            'label': label,
+            'trend_score': round(trend_score, 2),
+            'range_score': round(range_score, 2),
+            'allowed': True,
+            'reason': reason,
+            'metrics': {
+                'adx': round(adx_last, 2),
+                'atr': round(atr_last, 2),
+                'efficiency_ratio': round(efficiency, 2),
+                'compression_ratio': round(compression, 2),
+                'overlap_ratio': round(overlap_ratio, 2),
+                'recent_range': round(recent_range, 2),
+            },
+        }
+
+    def _strategy_regime_gate(self, strategy_code: str, regime_context: dict[str, Any]) -> dict[str, Any]:
+        strategy = str(strategy_code or '').upper()
+        risk = self.state.get('risk_profile', {}) or {}
+        if not risk.get('market_regime_guard', True):
+            return {'passed': True, 'score': 1.0, 'detail': 'Market regime guard dimatikan operator.', 'blocking': False}
+        trend_floor = float(risk.get('regime_min_trend_score') or 0.58)
+        label = regime_context.get('label') or 'unknown'
+        trend_score = float(regime_context.get('trend_score') or 0.0)
+        range_score = float(regime_context.get('range_score') or 0.0)
+        if strategy == 'RANGE_FADE_VWAP':
+            passed = label == 'range' or range_score >= 0.55
+            return {
+                'passed': passed,
+                'score': max(0.0, min(range_score, 1.0)),
+                'detail': f"Regime {label}; range score {range_score:.2f}",
+                'blocking': True,
+            }
+        passed = label == 'trend' and trend_score >= trend_floor
+        return {
+            'passed': passed,
+            'score': max(0.0, min(trend_score, 1.0)),
+            'detail': f"Regime {label}; trend score {trend_score:.2f} vs floor {trend_floor:.2f}",
+            'blocking': True,
+        }
+
+    def _news_guard_context(self, state: dict[str, Any], *, signal_time: datetime | None = None) -> dict[str, Any]:
+        risk = state.get('risk_profile', {}) or {}
+        now_dt = signal_time or now_local()
+        context = {
+            'enabled': bool(risk.get('news_guard', True)),
+            'allowed': True,
+            'active_block': None,
+            'upcoming_event': None,
+            'blackout_minutes_before': int(risk.get('news_blackout_minutes_before') or 0),
+            'blackout_minutes_after': int(risk.get('news_blackout_minutes_after') or 0),
+            'manual_block_until': risk.get('news_manual_block_until'),
+            'reason': 'News guard tidak aktif.',
+        }
+        if not context['enabled']:
+            return context
+        manual_block_until = parse_guard_datetime(risk.get('news_manual_block_until'))
+        if manual_block_until and now_dt <= manual_block_until:
+            minutes_left = max((manual_block_until - now_dt).total_seconds() / 60.0, 0.0)
+            context.update({
+                'allowed': False,
+                'active_block': {'type': 'manual_block', 'until': manual_block_until.isoformat(timespec='seconds'), 'minutes_left': round(minutes_left, 1)},
+                'reason': f"Manual news block aktif sampai {manual_block_until.isoformat(timespec='seconds')}.",
+            })
+            return context
+        relevant = {'USD', 'XAU', 'ALL', 'GLOBAL'}
+        candidates = []
+        for raw in risk.get('news_events') or []:
+            if not isinstance(raw, dict) or raw.get('enabled') is False:
+                continue
+            starts_at = parse_guard_datetime(raw.get('starts_at') or raw.get('time'))
+            if not starts_at:
+                continue
+            impact = str(raw.get('impact') or 'high').lower()
+            if impact not in {'high', 'red'}:
+                continue
+            currency = str(raw.get('currency') or 'USD').upper()
+            if currency not in relevant:
+                continue
+            delta_min = (starts_at - now_dt).total_seconds() / 60.0
+            candidates.append({
+                'title': str(raw.get('title') or 'High-impact event'),
+                'starts_at': starts_at.isoformat(timespec='seconds'),
+                'impact': impact,
+                'currency': currency,
+                'delta_minutes': round(delta_min, 1),
+                'note': str(raw.get('note') or ''),
+            })
+        candidates.sort(key=lambda item: abs(item['delta_minutes']))
+        if candidates:
+            context['upcoming_event'] = candidates[0]
+        before = context['blackout_minutes_before']
+        after = context['blackout_minutes_after']
+        for event in candidates:
+            if -after <= event['delta_minutes'] <= before:
+                context.update({
+                    'allowed': False,
+                    'active_block': {'type': 'scheduled_event', **event},
+                    'reason': f"News guard aktif di sekitar {event['title']} ({event['currency']}) {event['delta_minutes']:+.1f} menit dari sekarang.",
+                })
+                return context
+        context['reason'] = 'Tidak ada high-impact event relevan dalam blackout window.'
+        return context
+
     def _strategy_confidence_profile(self, strategy_code: str) -> dict[str, Any]:
         profiles = {
             'BREAKOUT_RETEST_ADX': {'min_score': 62, 'rr_floor': 1.9, 'min_passes': 4},
@@ -2887,14 +3078,21 @@ class StateStore:
         atr_last = atr[-1] if atr else max(last_high - last_low, point * 50)
         spread_points = safe_float(tick.get('spread_points'), 0.0)
         session_context = latest_rows_session_context(rows, self.state.get('risk_profile', {}).get('session_filter') or [])
+        regime_context = self._market_regime_context(rows, atr=atr, adx=adx, point=point)
+        regime_gate = self._strategy_regime_gate('BREAKOUT_RETEST_ADX', regime_context)
+        news_context = self._news_guard_context(self.state, signal_time=datetime.fromtimestamp(int(last.get('time') or 0), tz=timezone.utc).astimezone(LOCAL_TZ))
         guard_issues = []
         if spread_points > spread_guard:
             guard_issues.append(f'spread_above_guard:{spread_points:.1f}>{spread_guard:.1f}')
         if not session_context.get('allowed', True):
             guard_issues.append(f"session_filter:{session_context.get('label')}->{','.join(session_context.get('configured_sessions') or [])}")
+        if not regime_gate.get('passed', True):
+            guard_issues.append(f"market_regime:{regime_context.get('label')}:{regime_context.get('trend_score'):.2f}")
+        if not news_context.get('allowed', True):
+            guard_issues.append('news_event_guard')
         bullish = last_close > prior_high and last_low <= prior_high and current_adx >= 18 and current_adx >= prev_adx
         bearish = last_close < prior_low and last_high >= prior_low and current_adx >= 18 and current_adx >= prev_adx
-        context = {'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'range_high': round(prior_high, digits), 'range_low': round(prior_low, digits), 'session_context': session_context}
+        context = {'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'range_high': round(prior_high, digits), 'range_low': round(prior_low, digits), 'session_context': session_context, 'market_regime': regime_context, 'news_guard': news_context}
         if not bullish and not bearish:
             return self._build_signal(strategy_code='BREAKOUT_RETEST_ADX', status='waiting', reason='Belum ada breakout-retest valid + ADX expand.', guard_issues=guard_issues, confidence=max(0.2, min(current_adx / 50.0, 0.55)), context=context, digits=digits)
         direction = 'BUY' if bullish else 'SELL'
@@ -2911,6 +3109,8 @@ class StateStore:
         factors = [
             self._confidence_factor(key='session_quality', label='Session quality', score=1.0 if session_context.get('allowed', True) else 0.0, weight=15, passed=session_context.get('allowed', True), detail=f"{session_context.get('label')} {'allowed' if session_context.get('allowed', True) else 'blocked'}", blocking=True),
             self._confidence_factor(key='spread_quality', label='Spread quality', score=max(min(1.0 - (spread_points / max(spread_guard, 1.0)), 1.0), 0.0), weight=15, passed=spread_points <= spread_guard, detail=f"{spread_points:.1f} pts vs guard {spread_guard:.1f} pts", blocking=True),
+            self._confidence_factor(key='market_regime', label='Market regime', score=regime_gate['score'], weight=12, passed=regime_gate['passed'], detail=regime_gate['detail'], blocking=regime_gate['blocking']),
+            self._confidence_factor(key='news_guard', label='News guard', score=1.0 if news_context.get('allowed', True) else 0.0, weight=10, passed=news_context.get('allowed', True), detail=news_context.get('reason') or 'News guard clear', blocking=True),
             self._confidence_factor(key='rr_quality', label='RR floor', score=max(min(rr_value / 2.4, 1.0), 0.0), weight=15, passed=rr_value >= rr_floor, detail=f"RR {rr_value:.2f} vs hard floor {rr_floor:.2f}", blocking=True),
             self._confidence_factor(key='adx_expansion', label='ADX expansion', score=adx_expansion, weight=20, passed=current_adx >= 20 and current_adx >= prev_adx, detail=f"ADX {current_adx:.1f} vs prev {prev_adx:.1f}"),
             self._confidence_factor(key='break_close_strength', label='Break close strength', score=max(min(break_distance / 0.9, 1.0), 0.0), weight=18, passed=break_distance >= 0.25, detail=f"Break distance {break_distance:.2f} ATR dari level"),
@@ -2941,16 +3141,23 @@ class StateStore:
         atr_last = atr[-1] if atr else max(highs[-1] - lows[-1], point * 50)
         spread_points = safe_float(tick.get('spread_points'), 0.0)
         session_context = latest_rows_session_context(rows, self.state.get('risk_profile', {}).get('session_filter') or [])
+        regime_context = self._market_regime_context(rows, atr=atr, adx=adx, point=point)
+        regime_gate = self._strategy_regime_gate('VWAP_PULLBACK_TREND', regime_context)
+        news_context = self._news_guard_context(self.state, signal_time=datetime.fromtimestamp(int(last.get('time') or 0), tz=timezone.utc).astimezone(LOCAL_TZ))
         guard_issues = []
         if spread_points > spread_guard:
             guard_issues.append(f'spread_above_guard:{spread_points:.1f}>{spread_guard:.1f}')
         if not session_context.get('allowed', True):
             guard_issues.append(f"session_filter:{session_context.get('label')}->{','.join(session_context.get('configured_sessions') or [])}")
+        if not regime_gate.get('passed', True):
+            guard_issues.append(f"market_regime:{regime_context.get('label')}:{regime_context.get('trend_score'):.2f}")
+        if not news_context.get('allowed', True):
+            guard_issues.append('news_event_guard')
         trend_up = last_close > ema20[-1] > ema50[-1] and last_close > vwap[-1]
         trend_down = last_close < ema20[-1] < ema50[-1] and last_close < vwap[-1]
         pullback_buy = trend_up and float(last['low']) <= max(vwap[-1], ema20[-1]) and float(prev['close']) >= ema20[-2]
         pullback_sell = trend_down and float(last['high']) >= min(vwap[-1], ema20[-1]) and float(prev['close']) <= ema20[-2]
-        context = {'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'ema20': round(ema20[-1], digits), 'ema50': round(ema50[-1], digits), 'session_context': session_context}
+        context = {'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'ema20': round(ema20[-1], digits), 'ema50': round(ema50[-1], digits), 'session_context': session_context, 'market_regime': regime_context, 'news_guard': news_context}
         if current_adx < 16 or (not pullback_buy and not pullback_sell):
             return self._build_signal(strategy_code='VWAP_PULLBACK_TREND', status='waiting', reason='Bias trend/pullback ke VWAP belum bersih.', guard_issues=guard_issues, confidence=max(0.18, min(current_adx / 45.0, 0.58)), context=context, digits=digits)
         bullish = pullback_buy
@@ -2968,6 +3175,8 @@ class StateStore:
         factors = [
             self._confidence_factor(key='session_quality', label='Session quality', score=1.0 if session_context.get('allowed', True) else 0.0, weight=15, passed=session_context.get('allowed', True), detail=f"{session_context.get('label')} {'allowed' if session_context.get('allowed', True) else 'blocked'}", blocking=True),
             self._confidence_factor(key='spread_quality', label='Spread quality', score=max(min(1.0 - (spread_points / max(spread_guard, 1.0)), 1.0), 0.0), weight=15, passed=spread_points <= spread_guard, detail=f"{spread_points:.1f} pts vs guard {spread_guard:.1f} pts", blocking=True),
+            self._confidence_factor(key='market_regime', label='Market regime', score=regime_gate['score'], weight=12, passed=regime_gate['passed'], detail=regime_gate['detail'], blocking=regime_gate['blocking']),
+            self._confidence_factor(key='news_guard', label='News guard', score=1.0 if news_context.get('allowed', True) else 0.0, weight=10, passed=news_context.get('allowed', True), detail=news_context.get('reason') or 'News guard clear', blocking=True),
             self._confidence_factor(key='rr_quality', label='RR floor', score=max(min(rr_value / 2.2, 1.0), 0.0), weight=15, passed=rr_value >= rr_floor, detail=f"RR {rr_value:.2f} vs hard floor {rr_floor:.2f}", blocking=True),
             self._confidence_factor(key='trend_alignment', label='Trend alignment', score=trend_bias * max(min(ema_gap / 0.8, 1.0), 0.0), weight=18, passed=trend_bias > 0 and ema_gap >= 0.2, detail=f"EMA gap {ema_gap:.2f} ATR, trend {'aligned' if trend_bias else 'mixed'}"),
             self._confidence_factor(key='pullback_quality', label='Pullback quality', score=max(min(1.0 - (vwap_gap / 1.1), 1.0), 0.0), weight=17, passed=vwap_gap <= 0.9, detail=f"Distance to VWAP {vwap_gap:.2f} ATR"),
@@ -3002,14 +3211,21 @@ class StateStore:
         atr_last = atr[-1] if atr else max(last_high - last_low, point * 40)
         spread_points = safe_float(tick.get('spread_points'), 0.0)
         session_context = latest_rows_session_context(rows, self.state.get('risk_profile', {}).get('session_filter') or [])
+        regime_context = self._market_regime_context(rows, atr=atr, adx=adx, point=point)
+        regime_gate = self._strategy_regime_gate('LIQUIDITY_SWEEP_SCALP', regime_context)
+        news_context = self._news_guard_context(self.state, signal_time=datetime.fromtimestamp(int(last.get('time') or 0), tz=timezone.utc).astimezone(LOCAL_TZ))
         guard_issues = []
         if spread_points > spread_guard:
             guard_issues.append(f'spread_above_guard:{spread_points:.1f}>{spread_guard:.1f}')
         if not session_context.get('allowed', True):
             guard_issues.append(f"session_filter:{session_context.get('label')}->{','.join(session_context.get('configured_sessions') or [])}")
+        if not regime_gate.get('passed', True):
+            guard_issues.append(f"market_regime:{regime_context.get('label')}:{regime_context.get('trend_score'):.2f}")
+        if not news_context.get('allowed', True):
+            guard_issues.append('news_event_guard')
         sweep_sell = last_high > sweep_high and last_close < sweep_high and last_close < prev_close and last_close <= vwap[-1]
         sweep_buy = last_low < sweep_low and last_close > sweep_low and last_close > prev_close and last_close >= vwap[-1]
-        context = {'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'session_high': round(sweep_high, digits), 'session_low': round(sweep_low, digits), 'session_context': session_context}
+        context = {'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'session_high': round(sweep_high, digits), 'session_low': round(sweep_low, digits), 'session_context': session_context, 'market_regime': regime_context, 'news_guard': news_context}
         if current_adx < 12 or (not sweep_buy and not sweep_sell):
             return self._build_signal(strategy_code='LIQUIDITY_SWEEP_SCALP', status='waiting', reason='Belum ada sweep liquidity yang benar-benar reclaim dan shift.', guard_issues=guard_issues, confidence=max(0.16, min(current_adx / 35.0, 0.56)), context=context, digits=digits)
         bullish = sweep_buy
@@ -3026,6 +3242,8 @@ class StateStore:
         factors = [
             self._confidence_factor(key='session_quality', label='Session quality', score=1.0 if session_context.get('allowed', True) else 0.0, weight=15, passed=session_context.get('allowed', True), detail=f"{session_context.get('label')} {'allowed' if session_context.get('allowed', True) else 'blocked'}", blocking=True),
             self._confidence_factor(key='spread_quality', label='Spread quality', score=max(min(1.0 - (spread_points / max(spread_guard, 1.0)), 1.0), 0.0), weight=18, passed=spread_points <= spread_guard * 0.9, detail=f"{spread_points:.1f} pts vs guard {spread_guard:.1f} pts", blocking=True),
+            self._confidence_factor(key='market_regime', label='Market regime', score=regime_gate['score'], weight=12, passed=regime_gate['passed'], detail=regime_gate['detail'], blocking=regime_gate['blocking']),
+            self._confidence_factor(key='news_guard', label='News guard', score=1.0 if news_context.get('allowed', True) else 0.0, weight=10, passed=news_context.get('allowed', True), detail=news_context.get('reason') or 'News guard clear', blocking=True),
             self._confidence_factor(key='rr_quality', label='RR floor', score=max(min(rr_value / 1.8, 1.0), 0.0), weight=12, passed=rr_value >= rr_floor, detail=f"RR {rr_value:.2f} vs hard floor {rr_floor:.2f}", blocking=True),
             self._confidence_factor(key='reclaim_quality', label='Reclaim quality', score=max(min(reclaim_strength / 0.8, 1.0), 0.0), weight=18, passed=reclaim_strength >= 0.3, detail=f"Reclaim {reclaim_strength:.2f} ATR dari swept level"),
             self._confidence_factor(key='micro_shift', label='Micro structure shift', score=max(min(structure_shift / 0.7, 1.0), 0.0), weight=15, passed=structure_shift >= 0.25, detail=f"Shift close {structure_shift:.2f} ATR vs prev candle"),
@@ -3059,16 +3277,23 @@ class StateStore:
         last_high = highs[-1]
         last_low = lows[-1]
         session_context = latest_rows_session_context(rows, self.state.get('risk_profile', {}).get('session_filter') or [])
+        regime_context = self._market_regime_context(rows, atr=atr, adx=adx, point=point)
+        regime_gate = self._strategy_regime_gate('RANGE_FADE_VWAP', regime_context)
+        news_context = self._news_guard_context(self.state, signal_time=datetime.fromtimestamp(int(last.get('time') or 0), tz=timezone.utc).astimezone(LOCAL_TZ))
         guard_issues = []
         if spread_points > spread_guard:
             guard_issues.append(f'spread_above_guard:{spread_points:.1f}>{spread_guard:.1f}')
         if not session_context.get('allowed', True):
             guard_issues.append(f"session_filter:{session_context.get('label')}->{','.join(session_context.get('configured_sessions') or [])}")
+        if not regime_gate.get('passed', True):
+            guard_issues.append(f"market_regime:{regime_context.get('label')}:{regime_context.get('range_score'):.2f}")
+        if not news_context.get('allowed', True):
+            guard_issues.append('news_event_guard')
         if range_width > atr_last * 4.2:
             guard_issues.append('range_too_wide_for_fade')
         near_high_reject = last_high >= range_high - (atr_last * 0.15) and last_close < range_high - (atr_last * 0.08) and last_close > vwap[-1]
         near_low_reject = last_low <= range_low + (atr_last * 0.15) and last_close > range_low + (atr_last * 0.08) and last_close < vwap[-1]
-        context = {'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'range_high': round(range_high, digits), 'range_low': round(range_low, digits), 'session_context': session_context}
+        context = {'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'range_high': round(range_high, digits), 'range_low': round(range_low, digits), 'session_context': session_context, 'market_regime': regime_context, 'news_guard': news_context}
         if current_adx > 18 or (not near_high_reject and not near_low_reject):
             return self._build_signal(strategy_code='RANGE_FADE_VWAP', status='waiting', reason='Market belum cukup ranging untuk fade ke VWAP.', guard_issues=guard_issues, confidence=max(0.14, 0.5 - max(current_adx - 10, 0.0) / 25.0), context=context, digits=digits)
         bullish = near_low_reject
@@ -3084,6 +3309,8 @@ class StateStore:
         factors = [
             self._confidence_factor(key='session_quality', label='Session quality', score=1.0 if session_context.get('allowed', True) else 0.0, weight=15, passed=session_context.get('allowed', True), detail=f"{session_context.get('label')} {'allowed' if session_context.get('allowed', True) else 'blocked'}", blocking=True),
             self._confidence_factor(key='spread_quality', label='Spread quality', score=max(min(1.0 - (spread_points / max(spread_guard, 1.0)), 1.0), 0.0), weight=15, passed=spread_points <= spread_guard, detail=f"{spread_points:.1f} pts vs guard {spread_guard:.1f} pts", blocking=True),
+            self._confidence_factor(key='market_regime', label='Market regime', score=regime_gate['score'], weight=12, passed=regime_gate['passed'], detail=regime_gate['detail'], blocking=regime_gate['blocking']),
+            self._confidence_factor(key='news_guard', label='News guard', score=1.0 if news_context.get('allowed', True) else 0.0, weight=10, passed=news_context.get('allowed', True), detail=news_context.get('reason') or 'News guard clear', blocking=True),
             self._confidence_factor(key='rr_quality', label='RR floor', score=max(min(rr_value / 1.6, 1.0), 0.0), weight=15, passed=rr_value >= rr_floor, detail=f"RR {rr_value:.2f} vs hard floor {rr_floor:.2f}", blocking=True),
             self._confidence_factor(key='range_quality', label='Range quality', score=width_score, weight=18, passed=range_width <= atr_last * 3.8 and current_adx <= 18, detail=f"Width {range_width / max(atr_last, point):.2f} ATR, ADX {current_adx:.1f}"),
             self._confidence_factor(key='edge_rejection', label='Edge rejection', score=max(min(edge_distance / 0.35, 1.0), 0.0), weight=19, passed=edge_distance >= 0.08, detail=f"Reject depth {edge_distance:.2f} ATR di edge"),

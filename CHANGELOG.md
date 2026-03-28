@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2026-03-29
+- Added a real market-regime guard. Breakout/trend/liquidity strategies now score the tape for directional efficiency/compression/overlap and get blocked in sideways or mixed conditions; range-fade gets the inverse treatment.
+- Added an honest high-impact news guard with manual/configurable event windows (`news_events`, blackout minutes before/after, and `news_manual_block_until`) instead of pretending a live calendar feed exists.
+- Signal context now carries `market_regime` and `news_guard` audit snapshots, and guarded signals can no longer be force-planned into broker execution unless they are truly `ready`.
+- Added QA coverage for regime filtering, news-event blocking, and updated execution-plan expectations for guarded signals.
+
 ## 2026-03-28
 - Added explainable confidence scoring with weighted multi-factor validation for all 4 live evaluators instead of a single loose confidence heuristic.
 - Actionable signals now carry a 0-100 audit trail (`context.confidence`) with factor passes/warnings, RR floor checks, and strategy-specific minimum score thresholds.
