@@ -458,6 +458,47 @@ async function openMt5Editor() {
   });
 }
 
+
+async function openOperatorConfigEditor() {
+  const state = await fetchJSON('/api/state');
+  const summary = (state.runtime_summary || {}).operator_controls || {};
+  const strategies = state.strategies || [];
+  const indicatorNames = [...new Set((state.indicators || []).map((item) => item.name))];
+  openModal({
+    eyebrow: 'Operator-safe config',
+    title: 'Volume / strategy / indicator mode',
+    content: `
+      <form id="operator-config-form" class="space-y-4">
+        <div class="rounded-2xl border border-white/10 bg-slate-950/50 p-4 text-sm text-slate-400">Panel ini jadi path resmi operator untuk ubah volume, pilih strategy stack, atau masuk single-indicator review mode. Semua perubahan disimpan di backend dan langsung muncul di runtime summary.</div>
+        <div class="grid gap-4 md:grid-cols-2">
+          <label class="field"><span>Volume (lot)</span><input name="volume_lot" type="number" min="0.01" max="100" step="0.01" value="${formatLot(summary.volume_lot, '0.01')}" required /></label>
+          <label class="field"><span>Strategy mode</span><select name="strategy_mode"><option value="stack" ${summary.strategy_mode === 'stack' ? 'selected' : ''}>Use enabled stack</option><option value="single" ${summary.strategy_mode === 'single' ? 'selected' : ''}>Single strategy only</option></select></label>
+          <label class="field"><span>Strategy</span><select name="strategy_code">${strategies.map((item) => `<option value="${item.code}" ${summary.strategy_code === item.code ? 'selected' : ''}>${item.code} ? ${item.name}</option>`).join('')}</select></label>
+          <label class="field"><span>Indicator mode</span><select name="indicator_mode"><option value="strategy_default" ${summary.indicator_mode === 'strategy_default' ? 'selected' : ''}>Strategy default stack</option><option value="single_indicator_review" ${summary.indicator_mode === 'single_indicator_review' ? 'selected' : ''}>Single-indicator review only</option></select></label>
+          <label class="field md:col-span-2"><span>Single indicator</span><select name="single_indicator">${indicatorNames.map((item) => `<option value="${item}" ${summary.single_indicator === item ? 'selected' : ''}>${item}</option>`).join('')}</select><small class="mt-2 block text-xs text-slate-500">Constraint transparan: mode ini hanya untuk review/simulation. Eksekusi broker diblok sampai balik ke Strategy default stack.</small></label>
+          <label class="field md:col-span-2"><span>Operator note</span><textarea name="note" rows="3" placeholder="Opsional">${summary.note || ''}</textarea></label>
+        </div>
+        <div class="rounded-2xl border border-dashed border-white/10 bg-slate-950/30 p-3 text-xs leading-5 text-slate-400">Kalau mau naikkan volume: ubah field volume. Kalau mau ganti strategy: pilih single strategy. Kalau mau pakai 1 indikator: pilih Single-indicator review mode + indicator yang diinginkan. Karena evaluator sekarang masih multi-signal, backend akan blok execution live di mode ini.</div>
+        <div class="flex justify-end gap-3 pt-2">
+          <button type="button" data-close-modal class="rounded-2xl border border-white/10 px-4 py-2 text-sm text-slate-300">Cancel</button>
+          <button type="submit" class="rounded-2xl bg-fuchsia-500 px-4 py-2 text-sm font-semibold text-white">Save Operator Config</button>
+        </div>
+      </form>
+    `,
+  });
+
+  document.getElementById('operator-config-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const payload = Object.fromEntries(form.entries());
+    payload.volume_lot = Number(payload.volume_lot);
+    const saved = await postJSON('/api/operator-config', payload, 'PUT');
+    pushToast('Operator config', saved.message);
+    closeModal();
+    window.setTimeout(() => window.location.reload(), 220);
+  });
+}
+
 async function openRiskEditor() {
   const state = await fetchJSON('/api/state');
   const risk = state.risk_profile;
@@ -579,6 +620,10 @@ document.querySelectorAll('[data-open-editor="mt5"]').forEach((button) => {
 
 document.querySelectorAll('[data-open-editor="risk"]').forEach((button) => {
   button.addEventListener('click', openRiskEditor);
+});
+
+document.querySelectorAll('[data-open-editor="operator-config"]').forEach((button) => {
+  button.addEventListener('click', openOperatorConfigEditor);
 });
 
 document.addEventListener('click', (event) => {

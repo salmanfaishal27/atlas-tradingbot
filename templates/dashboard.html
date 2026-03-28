@@ -11,6 +11,7 @@
       <button data-api-action="start_bot" class="mock-button rounded-2xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-emerald-950/25">Start Auto-Trading Demo</button>
       <button data-api-action="stop_bot" class="mock-button rounded-2xl bg-amber-400 px-4 py-2.5 text-sm font-semibold text-slate-950">Stop Auto-Trading Demo</button>
       <button data-api-action="refresh_snapshot" class="mock-button rounded-2xl border border-white/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-200">Refresh</button>
+      <button data-open-editor="operator-config" class="mock-button rounded-2xl border border-fuchsia-400/20 bg-fuchsia-500/10 px-4 py-2.5 text-sm font-semibold text-fuchsia-100">Operator Config</button>
       <button data-api-action="rescan_mt5" class="mock-button rounded-2xl border border-cyan-400/20 bg-cyan-500/10 px-4 py-2.5 text-sm font-semibold text-cyan-200">Rescan MT5</button>
     </div>
   </div>
@@ -28,7 +29,7 @@
         <p class="mt-2 max-w-3xl text-sm text-slate-400">Read-only supaya operator bisa lihat source of truth runtime tanpa input manual yang bikin config lari dari backend.</p>
       </div>
       <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-4 py-3 text-sm text-slate-300">
-        <div class="text-xs uppercase tracking-[0.24em] text-slate-500">Read-only mode</div>
+        <div class="text-xs uppercase tracking-[0.24em] text-slate-500">Operator config mode</div>
         <div class="mt-2 text-white">{{ runtime_summary.read_only_reason }}</div>
       </div>
     </div>

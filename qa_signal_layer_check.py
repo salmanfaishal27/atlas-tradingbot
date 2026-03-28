@@ -32,8 +32,10 @@ report = {}
 store, temp_path = make_store()
 try:
     state = store.state
+    state['bot_status'] = 'RUNNING'
     state['mt5']['handshake_verified'] = True
     state['mt5']['symbol_profile'].update({'digits': 2, 'point': '0.01'})
+    state['risk_profile']['spread_guard_pts'] = 100
     state['mt5']['tick'].update({'ask': 3005.0, 'bid': 3004.8, 'spread_points': 20})
 
     rows = build_rows()

@@ -271,11 +271,23 @@ def build_broker_history_view(snapshot: dict[str, Any], symbol: str) -> dict[str
             "entry": stringify((opener or {}).get("price")),
             "exit": stringify(deal.get("price")),
             "lot": stringify(deal.get("volume"), 2),
+            "gross_profit": format_money(profit),
+            "commission": format_money(commission),
+            "swap": format_money(swap),
             "pnl": format_money(net),
             "result": result,
             "reason": deal.get("comment") or deal.get("reason") or "Broker closed deal",
             "opened_at": parse_mt5_epoch((opener or {}).get("time")),
             "closed_at": parse_mt5_epoch(deal.get("time")),
+            "audit": {
+                "entry_deal_ticket": str((opener or {}).get("ticket") or ""),
+                "exit_deal_ticket": str(deal.get("ticket") or ""),
+                "exit_order_ticket": str(deal.get("order") or ""),
+                "entry_comment": (opener or {}).get("comment"),
+                "exit_comment": deal.get("comment"),
+                "entry_reason": (opener or {}).get("reason"),
+                "exit_reason": deal.get("reason"),
+            },
         })
     out.sort(key=lambda item: item.get("closed_at") or "", reverse=True)
     return {
@@ -284,6 +296,8 @@ def build_broker_history_view(snapshot: dict[str, Any], symbol: str) -> dict[str
         "closed_trades": out,
         "closed_trade_count": len(out),
         "history_order_count": len(relevant_orders),
+        "source_truth": "MT5 history_deals/history_orders",
+        "audit_fields": ["position_id", "entry_deal_ticket", "exit_deal_ticket", "exit_order_ticket", "gross_profit", "commission", "swap", "net_pnl"],
         "message": (f"Broker history tersinkron {len(out)} closed deal(s) untuk {symbol_upper} dalam {snapshot.get('history_window_days', MT5_HISTORY_LOOKBACK_DAYS)} hari terakhir." if out else f"Handshake MT5 aktif, tapi belum ada closed deal {symbol_upper} yang kebaca dalam {snapshot.get('history_window_days', MT5_HISTORY_LOOKBACK_DAYS)} hari terakhir."),
     }
 
@@ -964,6 +978,19 @@ DEFAULT_STATE: dict[str, Any] = {
         "min_confidence": AUTO_TRADE_MIN_CONFIDENCE,
         "default_volume": 0.01,
     },
+    "operator_controls": {
+        "volume_lot": 0.01,
+        "strategy_mode": "stack",
+        "strategy_code": "BREAKOUT_RETEST_ADX",
+        "indicator_mode": "strategy_default",
+        "single_indicator": "Market Structure",
+        "note": "",
+        "effective_strategy_codes": [],
+        "effective_indicator_names": [],
+        "execution_blocked": False,
+        "execution_block_reason": "",
+        "summary": "",
+    },
     "bot_ready": False,
     "bot_readiness_score": 40,
     "readiness_label": "Menunggu handshake MT5 real.",
@@ -1395,6 +1422,15 @@ class RiskProfileUpdate(BaseModel):
     news_guard: bool
 
 
+class OperatorConfigUpdate(BaseModel):
+    volume_lot: float = Field(ge=0.01, le=100)
+    strategy_mode: str = Field(pattern='^(stack|single)$')
+    strategy_code: str
+    indicator_mode: str = Field(pattern='^(strategy_default|single_indicator_review)$')
+    single_indicator: str
+    note: str = ''
+
+
 class OrderPreviewPayload(BaseModel):
     symbol: str = "XAUUSD"
     side: str = Field(pattern="^(BUY|SELL)$")
@@ -1493,6 +1529,7 @@ class StateStore:
     def recalculate(self, state: dict[str, Any]) -> None:
         self._refresh_mt5_discovery(state)
         self._refresh_mt5_runtime(state)
+        self._refresh_operator_controls(state)
         self._sync_signal_position_lifecycle(state)
         self._refresh_trailing_runtime(state)
         self._refresh_signal_engine(state)
@@ -1522,6 +1559,58 @@ class StateStore:
         current_path = mt5_state.get("terminal_path", "")
         mt5_state["path_ready"] = bool(current_path and Path(current_path).exists())
         mt5_state["symbol_profile"]["requested_symbol"] = state["symbol"]
+
+
+    def _refresh_operator_controls(self, state: dict[str, Any]) -> None:
+        controls = state.setdefault('operator_controls', {})
+        strategies = state.get('strategies', [])
+        indicators = state.get('indicators', [])
+        strategy_codes = [str(item.get('code') or '') for item in strategies]
+        indicator_names = [str(item.get('name') or '') for item in indicators]
+        controls['volume_lot'] = safe_float(controls.get('volume_lot'), 0.01)
+        controls['strategy_mode'] = str(controls.get('strategy_mode') or 'stack').lower()
+        if controls['strategy_mode'] not in {'stack', 'single'}:
+            controls['strategy_mode'] = 'stack'
+        selected_strategy = str(controls.get('strategy_code') or '').upper()
+        if selected_strategy not in {code.upper() for code in strategy_codes} and strategy_codes:
+            selected_strategy = str(strategy_codes[0]).upper()
+        controls['strategy_code'] = selected_strategy
+        controls['indicator_mode'] = str(controls.get('indicator_mode') or 'strategy_default').lower()
+        if controls['indicator_mode'] not in {'strategy_default', 'single_indicator_review'}:
+            controls['indicator_mode'] = 'strategy_default'
+        selected_indicator = str(controls.get('single_indicator') or '').strip()
+        if selected_indicator not in indicator_names and indicator_names:
+            selected_indicator = indicator_names[0]
+        controls['single_indicator'] = selected_indicator
+        controls['note'] = str(controls.get('note') or '').strip()
+
+        enabled_codes = [str(item.get('code') or '').upper() for item in strategies if item.get('enabled')]
+        if controls['strategy_mode'] == 'single' and selected_strategy:
+            effective_codes = [selected_strategy]
+        else:
+            effective_codes = enabled_codes or ([selected_strategy] if selected_strategy else [])
+        controls['effective_strategy_codes'] = effective_codes
+
+        effective_indicators: list[str] = []
+        if controls['indicator_mode'] == 'single_indicator_review' and selected_indicator:
+            effective_indicators = [selected_indicator]
+            controls['execution_blocked'] = True
+            controls['execution_block_reason'] = 'Single-indicator mode saat ini hanya untuk review/simulation. Evaluator strategy Atlas masih multi-signal, jadi eksekusi broker diblok supaya operator tidak salah anggap ini live-safe.'
+        else:
+            indicator_set: list[str] = []
+            for strategy in strategies:
+                code = str(strategy.get('code') or '').upper()
+                if code not in effective_codes:
+                    continue
+                indicator_set.extend([str(item) for item in (strategy.get('mandatory_indicators') or []) if item])
+                indicator_set.extend([str(item) for item in (strategy.get('optional_indicators') or []) if item])
+            effective_indicators = sorted(dict.fromkeys(indicator_set))
+            controls['execution_blocked'] = False
+            controls['execution_block_reason'] = ''
+        controls['effective_indicator_names'] = effective_indicators
+        strategy_label = 'Single strategy' if controls['strategy_mode'] == 'single' else 'Enabled stack'
+        indicator_label = 'Single indicator review' if controls['indicator_mode'] == 'single_indicator_review' else 'Strategy default stack'
+        controls['summary'] = f"{strategy_label}: {', '.join(effective_codes) if effective_codes else 'none'} ? {indicator_label}: {', '.join(effective_indicators) if effective_indicators else 'none'} ? volume {controls['volume_lot']:.2f} lot"
 
     def _refresh_mt5_runtime(self, state: dict[str, Any]) -> None:
         mt5_state = state["mt5"]
@@ -2554,12 +2643,15 @@ class StateStore:
             profile = state['mt5'].get('symbol_profile', {})
             tick = state['mt5'].get('tick', {})
             spread_guard = float(state.get('risk_profile', {}).get('spread_guard_pts', 25) or 25)
-            scanned = [
-                self._evaluate_breakout_retest_adx(rows=rows, tick=tick, profile=profile, spread_guard=spread_guard),
-                self._evaluate_vwap_pullback_trend(rows=rows, tick=tick, profile=profile, spread_guard=spread_guard),
-                self._evaluate_liquidity_sweep_scalp(rows=rows, tick=tick, profile=profile, spread_guard=spread_guard),
-                self._evaluate_range_fade_vwap(rows=rows, tick=tick, profile=profile, spread_guard=spread_guard),
-            ]
+            runtime_codes = set((state.get('operator_controls') or {}).get('effective_strategy_codes') or [])
+            evaluators = {
+                'BREAKOUT_RETEST_ADX': lambda: self._evaluate_breakout_retest_adx(rows=rows, tick=tick, profile=profile, spread_guard=spread_guard),
+                'VWAP_PULLBACK_TREND': lambda: self._evaluate_vwap_pullback_trend(rows=rows, tick=tick, profile=profile, spread_guard=spread_guard),
+                'LIQUIDITY_SWEEP_SCALP': lambda: self._evaluate_liquidity_sweep_scalp(rows=rows, tick=tick, profile=profile, spread_guard=spread_guard),
+                'RANGE_FADE_VWAP': lambda: self._evaluate_range_fade_vwap(rows=rows, tick=tick, profile=profile, spread_guard=spread_guard),
+            }
+            scan_codes = runtime_codes or set(evaluators)
+            scanned = [evaluators[code]() for code in evaluators if code in scan_codes]
             active_keys = set()
             latest_by_strategy: dict[str, str] = {}
             for signal in scanned:
@@ -2643,7 +2735,8 @@ class StateStore:
         auto['require_mt5_orders_enabled'] = True
         auto['cooldown_seconds'] = float(auto.get('cooldown_seconds') or AUTO_TRADE_COOLDOWN_SECONDS)
         auto['min_confidence'] = float(auto.get('min_confidence') or AUTO_TRADE_MIN_CONFIDENCE)
-        auto['default_volume'] = safe_float(auto.get('default_volume'), 0.01)
+        controls = state.setdefault('operator_controls', {})
+        auto['default_volume'] = safe_float(controls.get('volume_lot'), safe_float(auto.get('default_volume'), 0.01))
         auto['status'] = 'disabled'
 
         if not auto.get('enabled'):
@@ -2662,6 +2755,10 @@ class StateStore:
         if str(state.get('bot_status') or '').upper() != 'RUNNING':
             auto['status'] = 'waiting_start'
             auto['last_decision'] = 'Menunggu Start Auto-Trading Demo. Stop mematikan scan, trailing, dan auto-trading demo.'
+            return
+        if controls.get('execution_blocked'):
+            auto['status'] = 'guarded'
+            auto['last_decision'] = controls.get('execution_block_reason') or 'Operator config sedang memblok eksekusi.'
             return
         if not state.get('mt5', {}).get('handshake_verified'):
             auto['status'] = 'waiting_mt5'
@@ -2804,6 +2901,9 @@ class StateStore:
     def set_signal_approval(self, *, signal_id: str, decision: str, note: str | None = None) -> dict[str, Any]:
         state = self.commit()
         signal = self._find_signal(state, signal_id)
+        controls = state.get('operator_controls', {}) or {}
+        if controls.get('execution_blocked') and mode == 'execute':
+            raise HTTPException(status_code=409, detail=controls.get('execution_block_reason') or 'Operator config sedang memblok eksekusi broker.')
         if signal.get('status') not in {'ready', 'guarded'}:
             raise HTTPException(status_code=409, detail='Hanya signal actionable yang boleh di-approve/reject.')
         if signal.get('approval_status') == 'executed':
@@ -2818,6 +2918,9 @@ class StateStore:
     def confirm_signal(self, *, signal_id: str, volume: float, mode: str, confirm: bool, comment: str | None = None, deviation: int | None = None) -> dict[str, Any]:
         state = self.commit()
         signal = self._find_signal(state, signal_id)
+        controls = state.get('operator_controls', {}) or {}
+        if controls.get('execution_blocked') and mode == 'execute':
+            raise HTTPException(status_code=409, detail=controls.get('execution_block_reason') or 'Operator config sedang memblok eksekusi broker.')
         if signal.get('status') not in {'ready', 'guarded'}:
             raise HTTPException(status_code=409, detail='Signal belum siap untuk supervised confirm.')
         if mode == 'preview':
@@ -3059,14 +3162,17 @@ class StateStore:
         }
 
     def _refresh_runtime_summary(self, state: dict[str, Any]) -> None:
+        effective_codes = set((state.get('operator_controls') or {}).get('effective_strategy_codes') or [])
         strategies = sorted(
-            [item for item in state.get("strategies", []) if item.get("enabled")],
+            [item for item in state.get("strategies", []) if item.get("enabled") and (not effective_codes or str(item.get('code') or '').upper() in effective_codes)],
             key=lambda item: int(item.get("priority") or 999),
         )
         primary_strategy = strategies[0] if strategies else None
         primary_profile = self._strategy_runtime_profile(primary_strategy) if primary_strategy else None
         mt5_state = state.get("mt5", {})
-        volume_guidance = build_volume_guidance(state=state, strategy=primary_strategy, signal=None)
+        controls = state.get('operator_controls', {}) or {}
+        requested_volume = safe_float(controls.get('volume_lot'), 0.01)
+        volume_guidance = build_volume_guidance(state=state, strategy=primary_strategy, signal=None, requested_volume=requested_volume)
         runtime_strategies = [self._strategy_runtime_profile(item) for item in strategies]
         guard_items = [
             {
@@ -3094,11 +3200,21 @@ class StateStore:
                 "status": "PASS" if int(state.get("open_positions") or 0) < int((state.get("risk_profile") or {}).get("max_open_positions", 1) or 1) else "BLOCKED",
                 "detail": f"Open positions {state.get('open_positions', 0)} / max {(state.get('risk_profile') or {}).get('max_open_positions', 1)}.",
             },
+            {
+                "label": "REAL account guard",
+                "status": "PASS" if str(state.get("environment") or "").upper() == "DEMO" else "BLOCKED",
+                "detail": "Atlas real-blocked-by-default. Semua operator control tetap demo-first.",
+            },
+            {
+                "label": "Operator config guard",
+                "status": "BLOCKED" if controls.get('execution_blocked') else "PASS",
+                "detail": controls.get('execution_block_reason') or controls.get('summary') or 'Operator config runtime normal.',
+            },
         ]
         state["runtime_summary"] = {
             "generated_at": iso_now(),
-            "read_only": True,
-            "read_only_reason": "Operator tidak input manual config Start Bot. Runtime config sengaja read-only supaya source of truth tetap dari strategy engine + risk guard backend.",
+            "read_only": False,
+            "read_only_reason": "Operator config sekarang bisa diatur lewat panel guarded. Source of truth tetap disimpan backend dan ditampilkan lagi di runtime summary ini.",
             "environment": str(state.get("environment") or "UNKNOWN").upper(),
             "symbol": state.get("symbol") or mt5_state.get("symbol_profile", {}).get("requested_symbol") or "XAUUSD",
             "bot_status": state.get("bot_status"),
@@ -3109,6 +3225,18 @@ class StateStore:
             "active_strategy_count": len(runtime_strategies),
             "active_strategies": runtime_strategies,
             "execution_order": [item.get("code") for item in runtime_strategies],
+            "operator_controls": {
+                "volume_lot": requested_volume,
+                "strategy_mode": controls.get('strategy_mode'),
+                "strategy_code": controls.get('strategy_code'),
+                "indicator_mode": controls.get('indicator_mode'),
+                "single_indicator": controls.get('single_indicator'),
+                "effective_strategy_codes": controls.get('effective_strategy_codes', []),
+                "effective_indicator_names": controls.get('effective_indicator_names', []),
+                "execution_blocked": bool(controls.get('execution_blocked')),
+                "execution_block_reason": controls.get('execution_block_reason'),
+                "summary": controls.get('summary'),
+            },
             "signal_basis": primary_profile.get("signal_basis") if primary_profile else "No active strategy",
             "indicator_basis": {
                 "mandatory": primary_profile.get("mandatory_indicators", []) if primary_profile else [],
@@ -3116,8 +3244,8 @@ class StateStore:
                 "params": primary_profile.get("indicator_params", []) if primary_profile else [],
             },
             "volume": {
-                "mode": "Broker minimum lot (read-only conservative default)",
-                "effective_lot": volume_guidance.get("recommended_volume"),
+                "mode": "Operator-config lot (guarded by broker min/max/step)",
+                "effective_lot": volume_guidance.get("requested_volume") or volume_guidance.get("recommended_volume"),
                 "default_lot": volume_guidance.get("default_volume"),
                 "broker_limits": volume_guidance.get("broker_limits"),
                 "basis": volume_guidance.get("basis"),
@@ -3129,6 +3257,18 @@ class StateStore:
             "allow_scalping": bool((state.get("risk_profile") or {}).get("allow_scalping", True)),
             "guard_status": guard_items,
             "guard_summary": "; ".join(f"{item['label']}: {item['status']}" for item in guard_items),
+            "runtime_state": {
+                "bot": str(state.get('bot_status') or 'UNKNOWN').upper(),
+                "signal_engine": str((state.get('signal_engine') or {}).get('status') or 'unknown'),
+                "trailing": str((mt5_state.get('trailing') or {}).get('status') or 'unknown'),
+                "auto_trading": str((state.get('auto_trading') or {}).get('status') or 'unknown'),
+            },
+            "audit_summary": {
+                "broker_history_source": (mt5_state.get('history') or {}).get('source_truth') or 'MT5 runtime snapshot',
+                "closed_trade_count": (mt5_state.get('history') or {}).get('closed_trade_count', 0),
+                "history_order_count": (mt5_state.get('history') or {}).get('history_order_count', 0),
+                "last_runtime_sync": mt5_state.get('last_runtime_sync'),
+            },
         }
 
     def _refresh_readiness(self, state: dict[str, Any]) -> None:
@@ -3305,6 +3445,15 @@ def update_risk_profile(payload: RiskProfileUpdate):
     return {"ok": True, "message": "Risk profile saved.", "state": store.commit()}
 
 
+@app.put("/api/operator-config")
+def update_operator_config(payload: OperatorConfigUpdate):
+    controls = store.state.setdefault('operator_controls', {})
+    controls.update(payload.model_dump())
+    store.state.setdefault('auto_trading', {})['default_volume'] = payload.volume_lot
+    store.add_log(f"Operator config updated: {payload.strategy_mode}/{payload.strategy_code} ? {payload.indicator_mode} ? {payload.volume_lot:.2f} lot.")
+    return {"ok": True, "message": "Operator config saved.", "state": store.commit()}
+
+
 @app.get("/api/mt5/discovery")
 def get_mt5_discovery():
     state = store.commit()
@@ -3461,6 +3610,9 @@ def run_action(payload: ActionPayload):
         if state.get('environment') != 'DEMO':
             raise HTTPException(status_code=409, detail='Start Auto-Trading Demo hanya bisa dipakai di environment DEMO.')
         auto = store.state.setdefault('auto_trading', {})
+        controls = store.state.setdefault('operator_controls', {})
+        if controls.get('execution_blocked'):
+            raise HTTPException(status_code=409, detail=controls.get('execution_block_reason') or 'Operator config sedang memblok Start untuk execution live.')
         if not auto.get('allowed', AUTO_TRADE_ALLOWED):
             raise HTTPException(status_code=409, detail='Auto-trading demo diblok oleh environment flag.')
         auto['enabled'] = True
@@ -3497,7 +3649,13 @@ def run_action(payload: ActionPayload):
         message = f"Snapshot MT5 refreshed. Status: {state['mt5_status']} · signal scan trigger {state['signal_engine'].get('last_scan_trigger')}."
     elif action == "emergency_stop":
         store.state["bot_status"] = "STOPPED"
-        message = "Emergency stop armed. Posisi broker tidak diutak-atik otomatis tanpa order permission."
+        store.state.setdefault('signal_engine', {})['force_scan'] = False
+        store.state.setdefault('signal_engine', {})['queue'] = []
+        auto = store.state.setdefault('auto_trading', {})
+        auto['enabled'] = False
+        auto['status'] = 'stopped'
+        auto['last_decision'] = 'Emergency stop ditekan operator. Semua loop auto dihentikan dan queue dibersihkan.'
+        message = "Emergency stop executed. Queue signal dibersihkan, auto-trading dimatikan, trailing tidak akan lanjut tanpa Start baru."
     elif action == "sync_positions":
         store.bridge.last_snapshot = None
         state = store.commit()
