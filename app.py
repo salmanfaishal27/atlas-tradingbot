@@ -1002,8 +1002,17 @@ DEFAULT_STATE: dict[str, Any] = {
         "selected_environment": "DEMO",
         "strategy_mode": "stack",
         "strategy_code": "BREAKOUT_RETEST_ADX",
+        "selected_strategy_codes": ["BREAKOUT_RETEST_ADX", "VWAP_PULLBACK_TREND"],
         "indicator_mode": "strategy_default",
         "single_indicator": "Market Structure",
+        "execution_policy": {
+            "max_total_open_positions": 2,
+            "max_positions_per_strategy": 1,
+            "max_positions_per_symbol": 2,
+            "opposite_signal_policy": "block",
+            "same_direction_stacking": False,
+            "cooldown_seconds": 120,
+        },
         "note": "",
         "effective_strategy_codes": [],
         "effective_indicator_names": [],
@@ -1460,10 +1469,17 @@ class RiskProfileUpdate(BaseModel):
 class OperatorConfigUpdate(BaseModel):
     volume_lot: float = Field(ge=0.01, le=100)
     selected_environment: str = Field(default="DEMO", pattern='^(?i)(DEMO|REAL)$')
-    strategy_mode: str = Field(pattern='^(stack|single)$')
+    strategy_mode: str = Field(pattern='^(stack|single|multi_stack)$')
     strategy_code: str
+    selected_strategy_codes: list[str] = Field(default_factory=list)
     indicator_mode: str = Field(pattern='^(strategy_default|single_indicator_review)$')
     single_indicator: str
+    max_total_open_positions: int = Field(default=2, ge=1, le=10)
+    max_positions_per_strategy: int = Field(default=1, ge=1, le=10)
+    max_positions_per_symbol: int = Field(default=2, ge=1, le=10)
+    opposite_signal_policy: str = Field(default='block', pattern='^(block|allow)$')
+    same_direction_stacking: bool = False
+    cooldown_seconds: int = Field(default=120, ge=0, le=3600)
     note: str = ''
 
 
@@ -1689,16 +1705,31 @@ class StateStore:
         controls = state.setdefault('operator_controls', {})
         strategies = state.get('strategies', [])
         indicators = state.get('indicators', [])
-        strategy_codes = [str(item.get('code') or '') for item in strategies]
+        strategy_codes = [str(item.get('code') or '').upper() for item in strategies]
         indicator_names = [str(item.get('name') or '') for item in indicators]
         controls['volume_lot'] = safe_float(controls.get('volume_lot'), 0.01)
         controls['strategy_mode'] = str(controls.get('strategy_mode') or 'stack').lower()
-        if controls['strategy_mode'] not in {'stack', 'single'}:
+        if controls['strategy_mode'] not in {'stack', 'single', 'multi_stack'}:
             controls['strategy_mode'] = 'stack'
         selected_strategy = str(controls.get('strategy_code') or '').upper()
-        if selected_strategy not in {code.upper() for code in strategy_codes} and strategy_codes:
-            selected_strategy = str(strategy_codes[0]).upper()
+        if selected_strategy not in set(strategy_codes) and strategy_codes:
+            selected_strategy = strategy_codes[0]
         controls['strategy_code'] = selected_strategy
+
+        raw_selected = controls.get('selected_strategy_codes') or []
+        if not isinstance(raw_selected, list):
+            raw_selected = [raw_selected]
+        selected_strategy_codes = []
+        for code in raw_selected:
+            normalized = str(code or '').upper()
+            if normalized in strategy_codes and normalized not in selected_strategy_codes:
+                selected_strategy_codes.append(normalized)
+        if selected_strategy and selected_strategy not in selected_strategy_codes:
+            selected_strategy_codes.insert(0, selected_strategy)
+        if not selected_strategy_codes and strategy_codes:
+            selected_strategy_codes = [strategy_codes[0]]
+        controls['selected_strategy_codes'] = selected_strategy_codes
+
         controls['indicator_mode'] = str(controls.get('indicator_mode') or 'strategy_default').lower()
         if controls['indicator_mode'] not in {'strategy_default', 'single_indicator_review'}:
             controls['indicator_mode'] = 'strategy_default'
@@ -1708,11 +1739,25 @@ class StateStore:
         controls['single_indicator'] = selected_indicator
         controls['note'] = str(controls.get('note') or '').strip()
 
+        policy = controls.setdefault('execution_policy', {})
+        policy['max_total_open_positions'] = max(1, int(policy.get('max_total_open_positions') or state.get('risk_profile', {}).get('max_open_positions', 1) or 1))
+        policy['max_positions_per_strategy'] = max(1, int(policy.get('max_positions_per_strategy') or 1))
+        policy['max_positions_per_symbol'] = max(1, int(policy.get('max_positions_per_symbol') or policy['max_total_open_positions']))
+        policy['opposite_signal_policy'] = str(policy.get('opposite_signal_policy') or 'block').lower()
+        if policy['opposite_signal_policy'] not in {'block', 'allow'}:
+            policy['opposite_signal_policy'] = 'block'
+        policy['same_direction_stacking'] = bool(policy.get('same_direction_stacking', False))
+        policy['cooldown_seconds'] = max(0, int(policy.get('cooldown_seconds') or 0))
+
         enabled_codes = [str(item.get('code') or '').upper() for item in strategies if item.get('enabled')]
         if controls['strategy_mode'] == 'single' and selected_strategy:
             effective_codes = [selected_strategy]
+        elif controls['strategy_mode'] == 'multi_stack':
+            effective_codes = [code for code in selected_strategy_codes if code in enabled_codes]
         else:
             effective_codes = enabled_codes or ([selected_strategy] if selected_strategy else [])
+        if not effective_codes and enabled_codes:
+            effective_codes = [enabled_codes[0]]
         controls['effective_strategy_codes'] = effective_codes
 
         effective_indicators: list[str] = []
@@ -1734,9 +1779,10 @@ class StateStore:
             controls['execution_blocked'] = False
             controls['execution_block_reason'] = ''
         controls['effective_indicator_names'] = effective_indicators
-        strategy_label = 'Single strategy' if controls['strategy_mode'] == 'single' else 'Enabled stack'
+        strategy_label = 'Single strategy' if controls['strategy_mode'] == 'single' else ('Selected multi-strategy stack' if controls['strategy_mode'] == 'multi_stack' else 'Enabled stack')
         indicator_label = 'Single indicator review' if controls['indicator_mode'] == 'single_indicator_review' else 'Strategy default stack'
-        controls['summary'] = f"{strategy_label}: {', '.join(effective_codes) if effective_codes else 'none'} ? {indicator_label}: {', '.join(effective_indicators) if effective_indicators else 'none'} ? volume {controls['volume_lot']:.2f} lot"
+        policy_label = f"policy total {policy['max_total_open_positions']}, per strategy {policy['max_positions_per_strategy']}, per symbol {policy['max_positions_per_symbol']}, opposite {policy['opposite_signal_policy']}, same-dir {'allow' if policy['same_direction_stacking'] else 'block'}, cooldown {policy['cooldown_seconds']}s"
+        controls['summary'] = f"{strategy_label}: {', '.join(effective_codes) if effective_codes else 'none'} · {indicator_label}: {', '.join(effective_indicators) if effective_indicators else 'none'} · volume {controls['volume_lot']:.2f} lot · {policy_label}"
 
     def _refresh_mt5_runtime(self, state: dict[str, Any]) -> None:
         mt5_state = state["mt5"]
@@ -2167,15 +2213,14 @@ class StateStore:
             raise HTTPException(status_code=409, detail=f"Strategy {requested_strategy} is disabled.")
         if not mt5_state.get("handshake_verified"):
             raise HTTPException(status_code=409, detail="MT5 handshake belum verified.")
-        max_open_positions = int(state.get("risk_profile", {}).get("max_open_positions", 1) or 1)
-        if int(state.get("open_positions") or 0) >= max_open_positions:
-            raise HTTPException(status_code=409, detail=f"Open positions sudah mencapai limit {max_open_positions}.")
-        if state.get("positions"):
-            raise HTTPException(status_code=409, detail="Masih ada posisi terbuka. Supervised auto path dibatasi satu posisi per siklus.")
         if strategy.get("is_scalping") and not state.get("risk_profile", {}).get("allow_scalping", True):
             raise HTTPException(status_code=409, detail="Scalping dimatikan di risk profile.")
 
         symbol = state.get("symbol") or "XAUUSD"
+        policy_check = self._evaluate_execution_policy(state=state, strategy_code=requested_strategy, side=side, symbol=symbol, signal=signal)
+        if not policy_check['ok']:
+            raise HTTPException(status_code=409, detail='; '.join(policy_check['issues']))
+        max_open_positions = int(policy_check['limits']['max_total_open_positions'])
         profile = mt5_state.get("symbol_profile", {})
         tick = mt5_state.get("tick", {})
         point = safe_float(profile.get("point"), 0.01)
@@ -2210,7 +2255,7 @@ class StateStore:
             sl = round_to_digits(entry_price + stop_distance, digits)
             tp = round_to_digits(entry_price - (stop_distance * rr_target), digits)
 
-        execution_comment = (comment or (f"Sig {requested_strategy}" if signal else f"Atlas {requested_strategy}"))[:31]
+        execution_comment = (comment or f"Src {requested_strategy}")[:31]
         preview = self.bridge.validate_order_request(
             configured_path=mt5_state.get("terminal_path"),
             detected_paths=mt5_state.get("detected_paths"),
@@ -2255,6 +2300,8 @@ class StateStore:
                 "bot_status": state.get("bot_status"),
                 "handshake_verified": mt5_state.get("handshake_verified"),
             },
+            "source_strategy_code": requested_strategy,
+            "execution_policy": policy_check,
             "signal": signal,
         }
 
@@ -2454,6 +2501,77 @@ class StateStore:
             return None
         signal = (engine.get('registry') or {}).get(signal_id)
         return self._normalize_signal(signal)
+
+    def _active_policy_positions(self, state: dict[str, Any], *, symbol: str | None = None) -> list[dict[str, Any]]:
+        positions = [item for item in state.get('positions', []) if str(item.get('status') or 'OPEN').upper() == 'OPEN']
+        if symbol:
+            positions = [item for item in positions if str(item.get('symbol') or state.get('symbol') or '').upper() == str(symbol).upper()]
+        return positions
+
+    def _evaluate_execution_policy(self, *, state: dict[str, Any], strategy_code: str, side: str, symbol: str, signal: dict[str, Any] | None = None) -> dict[str, Any]:
+        controls = state.get('operator_controls', {}) or {}
+        policy = controls.get('execution_policy', {}) or {}
+        positions = self._active_policy_positions(state)
+        symbol_positions = self._active_policy_positions(state, symbol=symbol)
+        strategy_positions = [item for item in positions if str(item.get('strategy_code') or item.get('strategy') or '').upper() == strategy_code.upper()]
+        same_direction_positions = [item for item in symbol_positions if str(item.get('side') or item.get('type') or '').upper() == side.upper()]
+        opposite_positions = [item for item in symbol_positions if str(item.get('side') or item.get('type') or '').upper() and str(item.get('side') or item.get('type') or '').upper() != side.upper()]
+        issues: list[str] = []
+        limits = {
+            'max_total_open_positions': int(policy.get('max_total_open_positions') or state.get('risk_profile', {}).get('max_open_positions', 1) or 1),
+            'max_positions_per_strategy': int(policy.get('max_positions_per_strategy') or 1),
+            'max_positions_per_symbol': int(policy.get('max_positions_per_symbol') or state.get('risk_profile', {}).get('max_open_positions', 1) or 1),
+            'opposite_signal_policy': str(policy.get('opposite_signal_policy') or 'block'),
+            'same_direction_stacking': bool(policy.get('same_direction_stacking', False)),
+            'cooldown_seconds': int(policy.get('cooldown_seconds') or 0),
+        }
+        if len(positions) >= limits['max_total_open_positions']:
+            issues.append(f"Max total open positions {limits['max_total_open_positions']} reached.")
+        if len(strategy_positions) >= limits['max_positions_per_strategy']:
+            issues.append(f"Strategy {strategy_code} already at {limits['max_positions_per_strategy']} open position(s).")
+        if len(symbol_positions) >= limits['max_positions_per_symbol']:
+            issues.append(f"Symbol {symbol} already at {limits['max_positions_per_symbol']} open position(s).")
+        if opposite_positions and limits['opposite_signal_policy'] == 'block':
+            issues.append(f"Opposite-direction position already open on {symbol}; policy blocks hedge/flip overlap.")
+        if same_direction_positions and not limits['same_direction_stacking']:
+            issues.append(f"Same-direction stacking blocked on {symbol} for {side}.")
+        last_execution = (state.get('auto_trading') or {}).get('last_execution_at')
+        if last_execution and limits['cooldown_seconds'] > 0:
+            try:
+                elapsed = (now_local() - datetime.fromisoformat(last_execution)).total_seconds()
+            except ValueError:
+                elapsed = limits['cooldown_seconds']
+            if elapsed < limits['cooldown_seconds']:
+                issues.append(f"Cooldown active for {max(limits['cooldown_seconds'] - elapsed, 0):.0f}s.")
+        return {
+            'ok': not issues,
+            'issues': issues,
+            'limits': limits,
+            'position_counts': {
+                'total': len(positions),
+                'strategy': len(strategy_positions),
+                'symbol': len(symbol_positions),
+                'same_direction_symbol': len(same_direction_positions),
+                'opposite_direction_symbol': len(opposite_positions),
+            },
+            'source_signal_id': signal.get('signal_id') if signal else None,
+        }
+
+    def _record_policy_block(self, engine: dict[str, Any], signal: dict[str, Any], policy_check: dict[str, Any]) -> None:
+        signal.setdefault('policy_blocks', [])
+        record = {
+            'time': iso_now(),
+            'issues': list(policy_check.get('issues') or []),
+            'limits': deepcopy(policy_check.get('limits') or {}),
+            'position_counts': deepcopy(policy_check.get('position_counts') or {}),
+        }
+        signal['policy_blocks'].insert(0, record)
+        del signal['policy_blocks'][20:]
+        signal['last_policy_block'] = record
+        signal['status'] = 'guarded'
+        signal['confirm_status'] = 'guarded'
+        signal['updated_at'] = iso_now()
+        self._append_signal_event(engine, signal, 'policy_blocked', '; '.join(record['issues']) or 'Execution policy blocked signal.', policy_limits=record['limits'])
 
     def _build_signal(self, *, strategy_code: str, status: str, reason: str, direction: str | None = None, entry: float | None = None, sl: float | None = None, tp: float | None = None, confidence: float = 0.0, guard_issues: list[str] | None = None, context: dict[str, Any] | None = None, digits: int = 2) -> dict[str, Any]:
         risk = abs(entry - sl) if entry is not None and sl is not None else None
@@ -2903,11 +3021,6 @@ class StateStore:
             auto['status'] = 'guarded'
             auto['last_decision'] = state['mt5'].get('order_execution_guard') or 'MT5 order execution masih guarded.'
             return
-        if state.get('positions'):
-            auto['status'] = 'position_open'
-            auto['last_decision'] = 'Ada posisi broker terbuka. Auto-trading menunggu sampai posisi selesai.'
-            return
-
         last_attempt = auto.get('last_attempt_at')
         if last_attempt:
             try:
@@ -2921,70 +3034,82 @@ class StateStore:
 
         engine = state.setdefault('signal_engine', {})
         registry = engine.setdefault('registry', {})
-        queue = [item for item in (engine.get('queue') or []) if item.get('status') == 'ready']
-        candidate = next((item for item in queue if (item.get('confidence') or 0) >= auto['min_confidence']), None)
-        if not candidate:
+        queue = [item for item in (engine.get('queue') or []) if item.get('status') == 'ready' and (item.get('confidence') or 0) >= auto['min_confidence']]
+        strategy_order = {code: index for index, code in enumerate((controls.get('effective_strategy_codes') or []))}
+        queue = sorted(queue, key=lambda item: (strategy_order.get(str(item.get('strategy_code') or '').upper(), 999), -float(item.get('confidence') or 0.0), str(item.get('created_at') or '')))
+        if not queue:
             auto['status'] = 'watching'
             auto['last_decision'] = f"Belum ada signal ready dengan confidence >= {auto['min_confidence']:.2f}."
             return
 
-        signal_id = candidate.get('signal_id') or candidate.get('id')
-        signal = registry.get(signal_id)
-        if not signal:
-            auto['status'] = 'watching'
-            auto['last_decision'] = 'Candidate signal tidak ditemukan di registry.'
-            return
-
-        auto['last_attempt_at'] = iso_now()
-        auto['last_signal_id'] = signal_id
-        signal['approval_status'] = 'approved'
-        signal['approved_at'] = iso_now()
-        signal['approved_note'] = f'Auto-approved by active {active_environment} Start Bot session.'
-        signal['confirm_status'] = 'executing'
-        signal['updated_at'] = iso_now()
-        self._append_signal_event(engine, signal, 'approved', signal['approved_note'])
-
-        try:
-            plan = self.build_supervised_strategy_plan(
-                state=state,
-                strategy_code=signal['strategy_code'],
-                side=signal['direction'],
-                volume=auto['default_volume'],
-                comment=f"Auto {signal['strategy_code']}",
-                deviation=None,
-                signal=signal,
-            )
-            result = self.bridge.send_order(
-                configured_path=state['mt5'].get('terminal_path'),
-                detected_paths=state['mt5'].get('detected_paths'),
-                symbol=plan['symbol'],
-                side=plan['side'],
-                volume=plan['volume'],
-                sl=plan['sl'],
-                tp=plan['tp'],
-                comment=plan['comment'],
-                deviation=None,
-            )
-            signal['confirm_status'] = 'executed'
-            signal['approval_status'] = 'executed'
-            signal['executed_at'] = iso_now()
-            signal['execution'] = result
+        blocked_reasons = []
+        for candidate in queue:
+            signal_id = candidate.get('signal_id') or candidate.get('id')
+            signal = registry.get(signal_id)
+            if not signal:
+                blocked_reasons.append('Candidate signal tidak ditemukan di registry.')
+                continue
+            auto['last_attempt_at'] = iso_now()
+            auto['last_signal_id'] = signal_id
+            signal['approval_status'] = 'approved'
+            signal['approved_at'] = iso_now()
+            signal['approved_note'] = f'Auto-approved by active {active_environment} Start Bot session.'
+            signal['confirm_status'] = 'executing'
             signal['updated_at'] = iso_now()
-            self._append_signal_event(engine, signal, 'executed', f'{active_environment} auto-trading session mengirim order ke broker.')
-            auto['status'] = 'executed'
-            auto['last_execution_at'] = iso_now()
-            auto['last_decision'] = f"Auto-trading {active_environment} mengirim {signal['strategy_code']} {signal['direction']} {plan['volume']:.2f} lot sesuai session authorization aktif."
-            self.bridge.last_snapshot = None
-            self.add_log(auto['last_decision'])
-        except HTTPException as exc:
-            detail = exc.detail if isinstance(exc.detail, str) else json.dumps(exc.detail, ensure_ascii=False)
-            signal['confirm_status'] = 'guarded'
-            signal['updated_at'] = iso_now()
-            self._append_signal_event(engine, signal, 'guarded', detail)
-            auto['status'] = 'guarded'
-            auto['last_decision'] = f"Auto-trading ditahan safeguard: {detail}"
+            self._append_signal_event(engine, signal, 'approved', signal['approved_note'])
 
-        registry[signal_id] = signal
+            policy_check = self._evaluate_execution_policy(state=state, strategy_code=signal['strategy_code'], side=signal['direction'], symbol=state.get('symbol', 'XAUUSD'), signal=signal)
+            if not policy_check['ok']:
+                self._record_policy_block(engine, signal, policy_check)
+                registry[signal_id] = signal
+                blocked_reasons.append(f"{signal['strategy_code']}: {'; '.join(policy_check['issues'])}")
+                continue
+            try:
+                plan = self.build_supervised_strategy_plan(
+                    state=state,
+                    strategy_code=signal['strategy_code'],
+                    side=signal['direction'],
+                    volume=auto['default_volume'],
+                    comment=f"Src {signal['strategy_code']}",
+                    deviation=None,
+                    signal=signal,
+                )
+                result = self.bridge.send_order(
+                    configured_path=state['mt5'].get('terminal_path'),
+                    detected_paths=state['mt5'].get('detected_paths'),
+                    symbol=plan['symbol'],
+                    side=plan['side'],
+                    volume=plan['volume'],
+                    sl=plan['sl'],
+                    tp=plan['tp'],
+                    comment=plan['comment'],
+                    deviation=None,
+                )
+                signal['confirm_status'] = 'executed'
+                signal['approval_status'] = 'executed'
+                signal['executed_at'] = iso_now()
+                signal['execution'] = {'broker': result, 'source_strategy_code': signal['strategy_code'], 'execution_policy': deepcopy(plan.get('execution_policy') or {})}
+                signal['updated_at'] = iso_now()
+                self._append_signal_event(engine, signal, 'executed', f"{active_environment} auto-trading session mengirim order ke broker dari {signal['strategy_code']}.")
+                auto['status'] = 'executed'
+                auto['last_execution_at'] = iso_now()
+                auto['last_decision'] = f"Auto-trading {active_environment} mengirim {signal['strategy_code']} {signal['direction']} {plan['volume']:.2f} lot sesuai urutan strategy aktif."
+                self.bridge.last_snapshot = None
+                self.add_log(auto['last_decision'])
+                registry[signal_id] = signal
+                self._rebuild_signal_views(engine)
+                return
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, str) else json.dumps(exc.detail, ensure_ascii=False)
+                signal['confirm_status'] = 'guarded'
+                signal['updated_at'] = iso_now()
+                self._append_signal_event(engine, signal, 'guarded', detail)
+                registry[signal_id] = signal
+                blocked_reasons.append(f"{signal['strategy_code']}: {detail}")
+                continue
+
+        auto['status'] = 'guarded'
+        auto['last_decision'] = 'Auto-trading ditahan safeguard: ' + (' | '.join(blocked_reasons) if blocked_reasons else 'Tidak ada candidate yang lolos policy.')
         self._rebuild_signal_views(engine)
 
     def _refresh_signal_volume_guidance(self, state: dict[str, Any]) -> None:
@@ -3375,12 +3500,15 @@ class StateStore:
             "strategy_code": primary_profile.get("code") if primary_profile else None,
             "active_strategy_count": len(runtime_strategies),
             "active_strategies": runtime_strategies,
+            "strategy_mode": controls.get('strategy_mode'),
             "execution_order": [item.get("code") for item in runtime_strategies],
+            "execution_policy": deepcopy(controls.get('execution_policy') or {}),
             "operator_controls": {
                 "volume_lot": requested_volume,
                 "selected_environment": selected_environment,
                 "strategy_mode": controls.get('strategy_mode'),
                 "strategy_code": controls.get('strategy_code'),
+                "selected_strategy_codes": controls.get('selected_strategy_codes', []),
                 "indicator_mode": controls.get('indicator_mode'),
                 "single_indicator": controls.get('single_indicator'),
                 "effective_strategy_codes": controls.get('effective_strategy_codes', []),
@@ -3389,6 +3517,7 @@ class StateStore:
                 "execution_block_reason": controls.get('execution_block_reason'),
                 "single_indicator_execution_ready": bool(controls.get('single_indicator_execution_ready')),
                 "single_indicator_execution_reason": controls.get('single_indicator_execution_reason'),
+                "execution_policy": deepcopy(controls.get('execution_policy') or {}),
                 "summary": controls.get('summary'),
             },
             "signal_basis": primary_profile.get("signal_basis") if primary_profile else "No active strategy",
@@ -3409,6 +3538,7 @@ class StateStore:
             "spread_guard_points": (state.get("risk_profile") or {}).get("spread_guard_pts", 25),
             "max_open_positions": (state.get("risk_profile") or {}).get("max_open_positions", 1),
             "allow_scalping": bool((state.get("risk_profile") or {}).get("allow_scalping", True)),
+            "policy_summary": controls.get('summary'),
             "guard_status": guard_items,
             "guard_summary": "; ".join(f"{item['label']}: {item['status']}" for item in guard_items),
             "runtime_state": {
@@ -3615,11 +3745,19 @@ def update_risk_profile(payload: RiskProfileUpdate):
 @app.put("/api/operator-config")
 def update_operator_config(payload: OperatorConfigUpdate):
     controls = store.state.setdefault('operator_controls', {})
-    controls.update(payload.model_dump())
+    controls.update(payload.model_dump(exclude={'max_total_open_positions', 'max_positions_per_strategy', 'max_positions_per_symbol', 'opposite_signal_policy', 'same_direction_stacking', 'cooldown_seconds'}))
+    controls['execution_policy'] = {
+        'max_total_open_positions': payload.max_total_open_positions,
+        'max_positions_per_strategy': payload.max_positions_per_strategy,
+        'max_positions_per_symbol': payload.max_positions_per_symbol,
+        'opposite_signal_policy': payload.opposite_signal_policy,
+        'same_direction_stacking': payload.same_direction_stacking,
+        'cooldown_seconds': payload.cooldown_seconds,
+    }
     store.state.setdefault('auto_trading', {})['default_volume'] = payload.volume_lot
     controls['selected_environment'] = payload.selected_environment.upper()
     store.state['environment'] = controls['selected_environment']
-    store.add_log(f"Operator config updated: env {controls['selected_environment']} · {payload.strategy_mode}/{payload.strategy_code} · {payload.indicator_mode} · {payload.volume_lot:.2f} lot.")
+    store.add_log(f"Operator config updated: env {controls['selected_environment']} · {payload.strategy_mode}/{payload.strategy_code} · selected {','.join(payload.selected_strategy_codes or []) or payload.strategy_code} · {payload.indicator_mode} · {payload.volume_lot:.2f} lot.")
     return {"ok": True, "message": "Operator config saved.", "state": store.commit()}
 
 

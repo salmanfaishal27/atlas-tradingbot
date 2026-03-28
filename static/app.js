@@ -125,12 +125,14 @@ function renderRuntimeSummary(summary) {
   const params = Array.isArray(indicatorBasis.params) ? indicatorBasis.params : [];
   const guards = Array.isArray(summary?.guard_status) ? summary.guard_status : [];
   const strategies = Array.isArray(summary?.active_strategies) ? summary.active_strategies : [];
+  const policy = summary?.execution_policy || summary?.operator_controls?.execution_policy || {};
   return `
     <div class="space-y-4 text-sm text-slate-300">
       <div class="rounded-2xl border border-white/10 bg-slate-950/50 p-4">
         <div class="text-xs uppercase tracking-[0.2em] text-cyan-300">Effective runtime config</div>
         <div class="mt-3 grid gap-3 md:grid-cols-2">
           <div><strong>Primary strategy:</strong> ${summary?.strategy_name || '—'} ${summary?.strategy_code ? `(${summary.strategy_code})` : ''}</div>
+          <div><strong>Strategy mode:</strong> ${summary?.strategy_mode || '—'} · order ${(summary?.execution_order || []).join(' → ') || '—'}</div>
           <div><strong>Symbol / timeframe:</strong> ${summary?.symbol || '—'} · ${summary?.timeframe || '—'}</div>
           <div><strong>Environment:</strong> ${summary?.environment || '—'} · MT5 hint ${summary?.account_environment_detected || 'UNKNOWN'} · Bot ${summary?.bot_status || '—'}</div>
           <div><strong>Session authorization:</strong> ${summary?.session_authorization?.active ? `ACTIVE (${summary?.session_authorization?.scope || summary?.environment || '—'})` : 'Not active'}</div>
@@ -160,8 +162,20 @@ function renderRuntimeSummary(summary) {
       </div>
 
       <div class="rounded-2xl border border-white/10 bg-slate-950/50 p-4">
-        <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Active strategy stack</div>
+        <div class="flex items-center justify-between gap-3"><div class="text-xs uppercase tracking-[0.2em] text-slate-500">Active strategy stack</div><div class="text-xs text-slate-400">Mode ${summary?.strategy_mode || '—'} · order ${(summary?.execution_order || []).join(' → ') || '—'}</div></div>
         <div class="mt-3 space-y-2">${strategies.map((item) => `<div class="rounded-2xl border border-white/10 bg-slate-900/70 px-3 py-3"><div class="flex flex-wrap items-center gap-2"><span class="text-xs font-semibold text-blue-200">P${item.priority}</span><span class="text-xs text-slate-400">${item.style}</span><span class="font-medium text-white">${item.name}</span></div><div class="mt-2 text-xs text-slate-400">${item.code} · ${item.timeframe} · ${item.market}</div></div>`).join('')}</div>
+      </div>
+
+      <div class="rounded-2xl border border-white/10 bg-slate-950/50 p-4">
+        <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Execution policy</div>
+        <div class="mt-3 grid gap-2 md:grid-cols-2">
+          <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-3 py-2 text-xs text-slate-300">Max total open positions: <span class="text-white">${policy.max_total_open_positions ?? '—'}</span></div>
+          <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-3 py-2 text-xs text-slate-300">Max positions per strategy: <span class="text-white">${policy.max_positions_per_strategy ?? '—'}</span></div>
+          <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-3 py-2 text-xs text-slate-300">Max positions per symbol: <span class="text-white">${policy.max_positions_per_symbol ?? '—'}</span></div>
+          <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-3 py-2 text-xs text-slate-300">Opposite-direction conflict: <span class="text-white">${policy.opposite_signal_policy || '—'}</span></div>
+          <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-3 py-2 text-xs text-slate-300">Same-direction stacking: <span class="text-white">${policy.same_direction_stacking ? 'allow' : 'block'}</span></div>
+          <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-3 py-2 text-xs text-slate-300">Cooldown: <span class="text-white">${policy.cooldown_seconds ?? 0}s</span></div>
+        </div>
       </div>
     </div>
   `;
@@ -465,22 +479,31 @@ async function openOperatorConfigEditor() {
   const summary = (state.runtime_summary || {}).operator_controls || {};
   const strategies = state.strategies || [];
   const indicatorNames = [...new Set((state.indicators || []).map((item) => item.name))];
+  const selectedCodes = Array.isArray(summary.selected_strategy_codes) ? summary.selected_strategy_codes : [];
+  const executionPolicy = summary.execution_policy || {};
   openModal({
     eyebrow: 'Operator-safe config',
     title: 'Volume / strategy / indicator mode',
     content: `
       <form id="operator-config-form" class="space-y-4">
-        <div class="rounded-2xl border border-white/10 bg-slate-950/50 p-4 text-sm text-slate-400">Panel ini jadi path resmi operator untuk pilih environment DEMO/REAL, ubah volume, pilih strategy stack, atau masuk single-indicator review mode. Semua perubahan disimpan di backend dan langsung muncul di runtime summary.</div>
+        <div class="rounded-2xl border border-white/10 bg-slate-950/50 p-4 text-sm text-slate-400">Panel ini jadi path resmi operator untuk pilih environment DEMO/REAL, ubah volume, pilih strategy stack, pilih beberapa strategy sekaligus, dan atur execution policy multi-strategy. Semua perubahan disimpan di backend dan langsung muncul di runtime summary.</div>
         <div class="grid gap-4 md:grid-cols-2">
           <label class="field"><span>Environment</span><select name="selected_environment"><option value="DEMO" ${summary.selected_environment === 'REAL' ? '' : 'selected'}>DEMO</option><option value="REAL" ${summary.selected_environment === 'REAL' ? 'selected' : ''}>REAL</option></select><small class="mt-2 block text-xs text-slate-500">REAL harus dipilih eksplisit. Start Bot nanti menjadi otorisasi session-level untuk REAL auto-trading.</small></label>
           <label class="field"><span>Volume (lot)</span><input name="volume_lot" type="number" min="0.01" max="100" step="0.01" value="${formatLot(summary.volume_lot, '0.01')}" required /></label>
-          <label class="field"><span>Strategy mode</span><select name="strategy_mode"><option value="stack" ${summary.strategy_mode === 'stack' ? 'selected' : ''}>Use enabled stack</option><option value="single" ${summary.strategy_mode === 'single' ? 'selected' : ''}>Single strategy only</option></select></label>
-          <label class="field"><span>Strategy</span><select name="strategy_code">${strategies.map((item) => `<option value="${item.code}" ${summary.strategy_code === item.code ? 'selected' : ''}>${item.code} ? ${item.name}</option>`).join('')}</select></label>
+          <label class="field"><span>Strategy mode</span><select name="strategy_mode"><option value="stack" ${summary.strategy_mode === 'stack' ? 'selected' : ''}>Use enabled stack</option><option value="multi_stack" ${summary.strategy_mode === 'multi_stack' ? 'selected' : ''}>Selected multi-strategy stack</option><option value="single" ${summary.strategy_mode === 'single' ? 'selected' : ''}>Single strategy only</option></select></label>
+          <label class="field"><span>Primary strategy</span><select name="strategy_code">${strategies.map((item) => `<option value="${item.code}" ${summary.strategy_code === item.code ? 'selected' : ''}>${item.code} · ${item.name}</option>`).join('')}</select></label>
+          <label class="field md:col-span-2"><span>Selected strategies (multi mode)</span><select name="selected_strategy_codes" multiple size="${Math.min(Math.max(strategies.length, 3), 6)}">${strategies.map((item) => `<option value="${item.code}" ${selectedCodes.includes(item.code) ? 'selected' : ''}>P${item.priority} · ${item.code} · ${item.name}</option>`).join('')}</select><small class="mt-2 block text-xs text-slate-500">Mode multi-stack akan scan dan eksekusi sesuai urutan priority strategy yang dipilih di sini.</small></label>
           <label class="field"><span>Indicator mode</span><select name="indicator_mode"><option value="strategy_default" ${summary.indicator_mode === 'strategy_default' ? 'selected' : ''}>Strategy default stack</option><option value="single_indicator_review" ${summary.indicator_mode === 'single_indicator_review' ? 'selected' : ''}>Single-indicator review only</option></select></label>
-          <label class="field md:col-span-2"><span>Single indicator</span><select name="single_indicator">${indicatorNames.map((item) => `<option value="${item}" ${summary.single_indicator === item ? 'selected' : ''}>${item}</option>`).join('')}</select><small class="mt-2 block text-xs text-slate-500">Constraint transparan: mode ini hanya untuk review/simulation. Eksekusi broker diblok sampai balik ke Strategy default stack.</small></label>
+          <label class="field"><span>Single indicator</span><select name="single_indicator">${indicatorNames.map((item) => `<option value="${item}" ${summary.single_indicator === item ? 'selected' : ''}>${item}</option>`).join('')}</select></label>
+          <label class="field"><span>Max total open positions</span><input name="max_total_open_positions" type="number" min="1" max="10" step="1" value="${executionPolicy.max_total_open_positions ?? 2}" required /></label>
+          <label class="field"><span>Max positions per strategy</span><input name="max_positions_per_strategy" type="number" min="1" max="10" step="1" value="${executionPolicy.max_positions_per_strategy ?? 1}" required /></label>
+          <label class="field"><span>Max positions per symbol</span><input name="max_positions_per_symbol" type="number" min="1" max="10" step="1" value="${executionPolicy.max_positions_per_symbol ?? 2}" required /></label>
+          <label class="field"><span>Opposite-direction conflict</span><select name="opposite_signal_policy"><option value="block" ${(executionPolicy.opposite_signal_policy || 'block') === 'block' ? 'selected' : ''}>block opposite overlap</option><option value="allow" ${(executionPolicy.opposite_signal_policy || 'block') === 'allow' ? 'selected' : ''}>allow</option></select></label>
+          <label class="field"><span>Same-direction stacking</span><select name="same_direction_stacking"><option value="false" ${executionPolicy.same_direction_stacking ? '' : 'selected'}>block</option><option value="true" ${executionPolicy.same_direction_stacking ? 'selected' : ''}>allow</option></select></label>
+          <label class="field"><span>Cooldown seconds</span><input name="cooldown_seconds" type="number" min="0" max="3600" step="5" value="${executionPolicy.cooldown_seconds ?? 120}" required /></label>
           <label class="field md:col-span-2"><span>Operator note</span><textarea name="note" rows="3" placeholder="Opsional">${summary.note || ''}</textarea></label>
         </div>
-        <div class="rounded-2xl border border-dashed border-white/10 bg-slate-950/30 p-3 text-xs leading-5 text-slate-400">Kalau mau naikkan volume: ubah field volume. Kalau mau ganti strategy: pilih single strategy. Kalau mau pakai 1 indikator: pilih Single-indicator review mode + indicator yang diinginkan. Karena evaluator sekarang masih multi-signal, backend akan blok execution live di mode ini.</div>
+        <div class="rounded-2xl border border-dashed border-white/10 bg-slate-950/30 p-3 text-xs leading-5 text-slate-400">Kalau mau multi-strategy yang rapi: pilih Selected multi-strategy stack, tandai beberapa strategy, lalu set policy limit. Kalau mau pakai 1 indikator: pilih Single-indicator review mode + indicator yang diinginkan. Karena evaluator sekarang masih multi-signal, backend akan blok execution live di mode itu.</div>
         <div class="flex justify-end gap-3 pt-2">
           <button type="button" data-close-modal class="rounded-2xl border border-white/10 px-4 py-2 text-sm text-slate-300">Cancel</button>
           <button type="submit" class="rounded-2xl bg-fuchsia-500 px-4 py-2 text-sm font-semibold text-white">Save Operator Config</button>
@@ -491,9 +514,16 @@ async function openOperatorConfigEditor() {
 
   document.getElementById('operator-config-form')?.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    const formEl = event.currentTarget;
+    const form = new FormData(formEl);
     const payload = Object.fromEntries(form.entries());
+    payload.selected_strategy_codes = Array.from(formEl.querySelector('[name="selected_strategy_codes"]')?.selectedOptions || []).map((option) => option.value);
     payload.volume_lot = Number(payload.volume_lot);
+    payload.max_total_open_positions = Number(payload.max_total_open_positions);
+    payload.max_positions_per_strategy = Number(payload.max_positions_per_strategy);
+    payload.max_positions_per_symbol = Number(payload.max_positions_per_symbol);
+    payload.cooldown_seconds = Number(payload.cooldown_seconds);
+    payload.same_direction_stacking = payload.same_direction_stacking === 'true';
     const saved = await postJSON('/api/operator-config', payload, 'PUT');
     pushToast('Operator config', saved.message);
     closeModal();

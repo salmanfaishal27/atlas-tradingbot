@@ -94,7 +94,7 @@
         <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-5">
           <div class="flex items-center justify-between gap-3">
             <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Active strategy stack</div>
-            <div class="text-xs text-slate-500">Execution order: {{ runtime_summary.execution_order | join(' → ') if runtime_summary.execution_order else '—' }}</div>
+            <div class="text-xs text-slate-500">Mode {{ runtime_summary.strategy_mode or '-' }} · Execution order: {{ runtime_summary.execution_order | join(' → ') if runtime_summary.execution_order else '—' }}</div>
           </div>
           <div class="mt-4 space-y-3">
             {% for item in runtime_summary.active_strategies %}
@@ -120,6 +120,21 @@
           <div class="mt-2 text-2xl font-semibold text-white">{{ '%.2f'|format(runtime_summary.volume.effective_lot or 0) }} lot</div>
           <div class="mt-2 text-sm text-cyan-100">{{ runtime_summary.volume.explanation }}</div>
           <div class="mt-4 text-xs text-cyan-200">Broker rule: min {{ '%.2f'|format(runtime_summary.volume.broker_limits.min or 0) }} · step {{ '%.2f'|format(runtime_summary.volume.broker_limits.step or 0) }} · max {{ '%.2f'|format(runtime_summary.volume.broker_limits.max or 0) }}</div>
+        </div>
+
+        <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-5">
+          <div class="flex items-center justify-between gap-3">
+            <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Execution policy</div>
+            <div class="text-xs text-slate-500">Applied to multi-strategy scan/execution</div>
+          </div>
+          <div class="mt-4 grid gap-3 sm:grid-cols-2">
+            <div class="rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3 text-xs text-slate-300">Max total open positions <div class="mt-1 text-sm font-semibold text-white">{{ runtime_summary.execution_policy.max_total_open_positions }}</div></div>
+            <div class="rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3 text-xs text-slate-300">Max positions per strategy <div class="mt-1 text-sm font-semibold text-white">{{ runtime_summary.execution_policy.max_positions_per_strategy }}</div></div>
+            <div class="rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3 text-xs text-slate-300">Max positions per symbol <div class="mt-1 text-sm font-semibold text-white">{{ runtime_summary.execution_policy.max_positions_per_symbol }}</div></div>
+            <div class="rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3 text-xs text-slate-300">Opposite-direction conflict <div class="mt-1 text-sm font-semibold text-white">{{ runtime_summary.execution_policy.opposite_signal_policy }}</div></div>
+            <div class="rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3 text-xs text-slate-300">Same-direction stacking <div class="mt-1 text-sm font-semibold text-white">{{ 'allow' if runtime_summary.execution_policy.same_direction_stacking else 'block' }}</div></div>
+            <div class="rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3 text-xs text-slate-300">Cooldown <div class="mt-1 text-sm font-semibold text-white">{{ runtime_summary.execution_policy.cooldown_seconds }}s</div></div>
+          </div>
         </div>
 
         <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-5">
