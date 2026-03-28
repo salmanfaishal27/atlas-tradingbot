@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -540,7 +540,48 @@ def infer_account_environment(*, login: Any = None, server: Any = None, company:
     return "UNKNOWN"
 
 
+def trading_session_context(*, when: datetime | None = None, session_filter: list[str] | None = None) -> dict[str, Any]:
+    current = when.astimezone(timezone.utc) if when else now_local().astimezone(timezone.utc)
+    hour = current.hour + (current.minute / 60.0)
+    active_sessions: list[str] = []
+    if 0 <= hour < 8:
+        active_sessions.append("Asia")
+    if 7 <= hour < 16:
+        active_sessions.append("London")
+    if 12 <= hour < 21:
+        active_sessions.append("New York")
+    if not active_sessions:
+        active_sessions.append("Off-hours")
 
+    configured = [str(item or "").strip() for item in (session_filter or []) if str(item or "").strip()]
+    configured_norm = {item.casefold(): item for item in configured}
+    allowed = True
+    blocked_by: list[str] = []
+    if configured:
+        allowed = any(session.casefold() in configured_norm for session in active_sessions)
+        if not allowed:
+            blocked_by = configured
+    label = " + ".join(active_sessions)
+    return {
+        "label": label,
+        "utc_hour": round(hour, 2),
+        "active_sessions": active_sessions,
+        "configured_sessions": configured,
+        "allowed": allowed,
+        "blocked_by": blocked_by,
+        "timestamp_utc": current.isoformat(timespec="seconds"),
+    }
+
+
+def latest_rows_session_context(rows: list[dict[str, Any]] | None, session_filter: list[str] | None = None) -> dict[str, Any]:
+    if rows:
+        last_time = as_float(rows[-1].get("time"))
+        if last_time and last_time >= 946684800:
+            try:
+                return trading_session_context(when=datetime.fromtimestamp(last_time, tz=timezone.utc), session_filter=session_filter)
+            except (OSError, OverflowError, ValueError):
+                pass
+    return trading_session_context(session_filter=session_filter)
 
 
 class MT5Bridge:
@@ -2216,6 +2257,15 @@ class StateStore:
         if strategy.get("is_scalping") and not state.get("risk_profile", {}).get("allow_scalping", True):
             raise HTTPException(status_code=409, detail="Scalping dimatikan di risk profile.")
 
+        session_context = latest_rows_session_context(None, state.get("risk_profile", {}).get("session_filter") or [])
+        if signal and isinstance(signal.get("context"), dict):
+            signal_session = signal["context"].get("session_context")
+            if isinstance(signal_session, dict):
+                session_context = deepcopy(signal_session)
+        if not session_context.get("allowed", True):
+            allowed_sessions = ", ".join(session_context.get("configured_sessions") or []) or "configured session"
+            raise HTTPException(status_code=409, detail=f"Session filter aktif. Sekarang {session_context.get('label')} UTC, sementara eksekusi hanya diizinkan saat {allowed_sessions}.")
+
         symbol = state.get("symbol") or "XAUUSD"
         policy_check = self._evaluate_execution_policy(state=state, strategy_code=requested_strategy, side=side, symbol=symbol, signal=signal)
         if not policy_check['ok']:
@@ -2299,6 +2349,7 @@ class StateStore:
                 "allow_scalping": state.get("risk_profile", {}).get("allow_scalping", True),
                 "bot_status": state.get("bot_status"),
                 "handshake_verified": mt5_state.get("handshake_verified"),
+                "session_context": session_context,
             },
             "source_strategy_code": requested_strategy,
             "execution_policy": policy_check,
@@ -2706,13 +2757,16 @@ class StateStore:
         prev_adx = adx[-2] if len(adx) > 1 else 0.0
         atr_last = atr[-1] if atr else max(last_high - last_low, point * 50)
         spread_points = safe_float(tick.get('spread_points'), 0.0)
+        session_context = latest_rows_session_context(rows, self.state.get('risk_profile', {}).get('session_filter') or [])
         guard_issues = []
         if spread_points > spread_guard:
             guard_issues.append(f'spread_above_guard:{spread_points:.1f}>{spread_guard:.1f}')
+        if not session_context.get('allowed', True):
+            guard_issues.append(f"session_filter:{session_context.get('label')}->{','.join(session_context.get('configured_sessions') or [])}")
         bullish = last_close > prior_high and last_low <= prior_high and current_adx >= 18 and current_adx >= prev_adx
         bearish = last_close < prior_low and last_high >= prior_low and current_adx >= 18 and current_adx >= prev_adx
         if not bullish and not bearish:
-            return self._build_signal(strategy_code='BREAKOUT_RETEST_ADX', status='waiting', reason='Belum ada breakout-retest valid + ADX expand.', guard_issues=guard_issues, confidence=max(0.2, min(current_adx / 50.0, 0.55)), context={'adx': round(current_adx, 2), 'range_high': round(prior_high, digits), 'range_low': round(prior_low, digits)}, digits=digits)
+            return self._build_signal(strategy_code='BREAKOUT_RETEST_ADX', status='waiting', reason='Belum ada breakout-retest valid + ADX expand.', guard_issues=guard_issues, confidence=max(0.2, min(current_adx / 50.0, 0.55)), context={'adx': round(current_adx, 2), 'range_high': round(prior_high, digits), 'range_low': round(prior_low, digits), 'session_context': session_context}, digits=digits)
         direction = 'BUY' if bullish else 'SELL'
         entry = safe_float(tick.get('ask' if bullish else 'bid'), last_close)
         stop_anchor = min(last_low, float(prev['low']), prior_high) if bullish else max(last_high, float(prev['high']), prior_low)
@@ -2720,7 +2774,8 @@ class StateStore:
         tp = entry + ((entry - sl) * 2.2) if bullish else entry - ((sl - entry) * 2.2)
         confidence = 0.55 + min(max(current_adx - 18, 0.0) / 40.0, 0.2) + min(abs(last_close - (prior_high if bullish else prior_low)) / max(atr_last, point), 0.15)
         status = 'ready' if not guard_issues else 'guarded'
-        return self._build_signal(strategy_code='BREAKOUT_RETEST_ADX', status=status, reason='Breakout level sudah di-close lalu retest masih bertahan dengan ADX naik.', direction=direction, entry=entry, sl=sl, tp=tp, confidence=confidence, guard_issues=guard_issues, context={'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'break_level': round(prior_high if bullish else prior_low, digits)}, digits=digits)
+        reason = 'Breakout level sudah di-close lalu retest masih bertahan dengan ADX naik.' if session_context.get('allowed', True) else f"Setup teknikal ada, tapi sesi {session_context.get('label')} di luar jam eksekusi yang diizinkan."
+        return self._build_signal(strategy_code='BREAKOUT_RETEST_ADX', status=status, reason=reason, direction=direction, entry=entry, sl=sl, tp=tp, confidence=confidence, guard_issues=guard_issues, context={'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'break_level': round(prior_high if bullish else prior_low, digits), 'session_context': session_context}, digits=digits)
 
     def _evaluate_vwap_pullback_trend(self, *, rows: list[dict[str, Any]], tick: dict[str, Any], profile: dict[str, Any], spread_guard: float) -> dict[str, Any]:
         digits = int(profile.get('digits') or 2)
@@ -2741,15 +2796,18 @@ class StateStore:
         current_adx = adx[-1] if adx else 0.0
         atr_last = atr[-1] if atr else max(highs[-1] - lows[-1], point * 50)
         spread_points = safe_float(tick.get('spread_points'), 0.0)
+        session_context = latest_rows_session_context(rows, self.state.get('risk_profile', {}).get('session_filter') or [])
         guard_issues = []
         if spread_points > spread_guard:
             guard_issues.append(f'spread_above_guard:{spread_points:.1f}>{spread_guard:.1f}')
+        if not session_context.get('allowed', True):
+            guard_issues.append(f"session_filter:{session_context.get('label')}->{','.join(session_context.get('configured_sessions') or [])}")
         trend_up = last_close > ema20[-1] > ema50[-1] and last_close > vwap[-1]
         trend_down = last_close < ema20[-1] < ema50[-1] and last_close < vwap[-1]
         pullback_buy = trend_up and float(last['low']) <= max(vwap[-1], ema20[-1]) and float(prev['close']) >= ema20[-2]
         pullback_sell = trend_down and float(last['high']) >= min(vwap[-1], ema20[-1]) and float(prev['close']) <= ema20[-2]
         if current_adx < 16 or (not pullback_buy and not pullback_sell):
-            return self._build_signal(strategy_code='VWAP_PULLBACK_TREND', status='waiting', reason='Bias trend/pullback ke VWAP belum bersih.', guard_issues=guard_issues, confidence=max(0.18, min(current_adx / 45.0, 0.58)), context={'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'ema20': round(ema20[-1], digits), 'ema50': round(ema50[-1], digits)}, digits=digits)
+            return self._build_signal(strategy_code='VWAP_PULLBACK_TREND', status='waiting', reason='Bias trend/pullback ke VWAP belum bersih.', guard_issues=guard_issues, confidence=max(0.18, min(current_adx / 45.0, 0.58)), context={'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'ema20': round(ema20[-1], digits), 'ema50': round(ema50[-1], digits), 'session_context': session_context}, digits=digits)
         bullish = pullback_buy
         direction = 'BUY' if bullish else 'SELL'
         entry = safe_float(tick.get('ask' if bullish else 'bid'), last_close)
@@ -2758,7 +2816,8 @@ class StateStore:
         tp = entry + ((entry - sl) * 2.0) if bullish else entry - ((sl - entry) * 2.0)
         confidence = 0.52 + min(max(current_adx - 16, 0.0) / 45.0, 0.18) + (0.08 if abs(last_close - vwap[-1]) <= atr_last * 0.8 else 0.0)
         status = 'ready' if not guard_issues else 'guarded'
-        return self._build_signal(strategy_code='VWAP_PULLBACK_TREND', status=status, reason='Trend session masih sehat dan pullback kembali hormat ke VWAP/EMA zone.', direction=direction, entry=entry, sl=sl, tp=tp, confidence=confidence, guard_issues=guard_issues, context={'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'vwap': round(vwap[-1], digits), 'ema20': round(ema20[-1], digits), 'ema50': round(ema50[-1], digits)}, digits=digits)
+        reason = 'Trend session masih sehat dan pullback kembali hormat ke VWAP/EMA zone.' if session_context.get('allowed', True) else f"Setup trend ada, tapi sesi {session_context.get('label')} di luar jam eksekusi yang diizinkan."
+        return self._build_signal(strategy_code='VWAP_PULLBACK_TREND', status=status, reason=reason, direction=direction, entry=entry, sl=sl, tp=tp, confidence=confidence, guard_issues=guard_issues, context={'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'vwap': round(vwap[-1], digits), 'ema20': round(ema20[-1], digits), 'ema50': round(ema50[-1], digits), 'session_context': session_context}, digits=digits)
 
     def _evaluate_liquidity_sweep_scalp(self, *, rows: list[dict[str, Any]], tick: dict[str, Any], profile: dict[str, Any], spread_guard: float) -> dict[str, Any]:
         digits = int(profile.get('digits') or 2)
@@ -2782,13 +2841,16 @@ class StateStore:
         current_adx = adx[-1] if adx else 0.0
         atr_last = atr[-1] if atr else max(last_high - last_low, point * 40)
         spread_points = safe_float(tick.get('spread_points'), 0.0)
+        session_context = latest_rows_session_context(rows, self.state.get('risk_profile', {}).get('session_filter') or [])
         guard_issues = []
         if spread_points > spread_guard:
             guard_issues.append(f'spread_above_guard:{spread_points:.1f}>{spread_guard:.1f}')
+        if not session_context.get('allowed', True):
+            guard_issues.append(f"session_filter:{session_context.get('label')}->{','.join(session_context.get('configured_sessions') or [])}")
         sweep_sell = last_high > sweep_high and last_close < sweep_high and last_close < prev_close and last_close <= vwap[-1]
         sweep_buy = last_low < sweep_low and last_close > sweep_low and last_close > prev_close and last_close >= vwap[-1]
         if current_adx < 12 or (not sweep_buy and not sweep_sell):
-            return self._build_signal(strategy_code='LIQUIDITY_SWEEP_SCALP', status='waiting', reason='Belum ada sweep liquidity yang benar-benar reclaim dan shift.', guard_issues=guard_issues, confidence=max(0.16, min(current_adx / 35.0, 0.56)), context={'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'session_high': round(sweep_high, digits), 'session_low': round(sweep_low, digits)}, digits=digits)
+            return self._build_signal(strategy_code='LIQUIDITY_SWEEP_SCALP', status='waiting', reason='Belum ada sweep liquidity yang benar-benar reclaim dan shift.', guard_issues=guard_issues, confidence=max(0.16, min(current_adx / 35.0, 0.56)), context={'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'session_high': round(sweep_high, digits), 'session_low': round(sweep_low, digits), 'session_context': session_context}, digits=digits)
         bullish = sweep_buy
         direction = 'BUY' if bullish else 'SELL'
         entry = safe_float(tick.get('ask' if bullish else 'bid'), last_close)
@@ -2797,7 +2859,8 @@ class StateStore:
         tp = entry + ((entry - sl) * 1.6) if bullish else entry - ((sl - entry) * 1.6)
         confidence = 0.5 + min(max(current_adx - 12, 0.0) / 30.0, 0.15) + (0.1 if abs(last_close - vwap[-1]) <= atr_last else 0.0)
         status = 'ready' if not guard_issues else 'guarded'
-        return self._build_signal(strategy_code='LIQUIDITY_SWEEP_SCALP', status=status, reason='Ada sweep session extreme lalu reclaim cepat dan shift kecil mulai terbentuk.', direction=direction, entry=entry, sl=sl, tp=tp, confidence=confidence, guard_issues=guard_issues, context={'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'vwap': round(vwap[-1], digits), 'swept_level': round(sweep_low if bullish else sweep_high, digits)}, digits=digits)
+        reason = 'Ada sweep session extreme lalu reclaim cepat dan shift kecil mulai terbentuk.' if session_context.get('allowed', True) else f"Sweep ada, tapi sesi {session_context.get('label')} di luar jam eksekusi yang diizinkan."
+        return self._build_signal(strategy_code='LIQUIDITY_SWEEP_SCALP', status=status, reason=reason, direction=direction, entry=entry, sl=sl, tp=tp, confidence=confidence, guard_issues=guard_issues, context={'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'vwap': round(vwap[-1], digits), 'swept_level': round(sweep_low if bullish else sweep_high, digits), 'session_context': session_context}, digits=digits)
 
     def _evaluate_range_fade_vwap(self, *, rows: list[dict[str, Any]], tick: dict[str, Any], profile: dict[str, Any], spread_guard: float) -> dict[str, Any]:
         digits = int(profile.get('digits') or 2)
@@ -2821,15 +2884,18 @@ class StateStore:
         last_close = closes[-1]
         last_high = highs[-1]
         last_low = lows[-1]
+        session_context = latest_rows_session_context(rows, self.state.get('risk_profile', {}).get('session_filter') or [])
         guard_issues = []
         if spread_points > spread_guard:
             guard_issues.append(f'spread_above_guard:{spread_points:.1f}>{spread_guard:.1f}')
+        if not session_context.get('allowed', True):
+            guard_issues.append(f"session_filter:{session_context.get('label')}->{','.join(session_context.get('configured_sessions') or [])}")
         if range_width > atr_last * 4.2:
             guard_issues.append('range_too_wide_for_fade')
         near_high_reject = last_high >= range_high - (atr_last * 0.15) and last_close < range_high - (atr_last * 0.08) and last_close > vwap[-1]
         near_low_reject = last_low <= range_low + (atr_last * 0.15) and last_close > range_low + (atr_last * 0.08) and last_close < vwap[-1]
         if current_adx > 18 or (not near_high_reject and not near_low_reject):
-            return self._build_signal(strategy_code='RANGE_FADE_VWAP', status='waiting', reason='Market belum cukup ranging untuk fade ke VWAP.', guard_issues=guard_issues, confidence=max(0.14, 0.5 - max(current_adx - 10, 0.0) / 25.0), context={'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'range_high': round(range_high, digits), 'range_low': round(range_low, digits)}, digits=digits)
+            return self._build_signal(strategy_code='RANGE_FADE_VWAP', status='waiting', reason='Market belum cukup ranging untuk fade ke VWAP.', guard_issues=guard_issues, confidence=max(0.14, 0.5 - max(current_adx - 10, 0.0) / 25.0), context={'adx': round(current_adx, 2), 'vwap': round(vwap[-1], digits), 'range_high': round(range_high, digits), 'range_low': round(range_low, digits), 'session_context': session_context}, digits=digits)
         bullish = near_low_reject
         direction = 'BUY' if bullish else 'SELL'
         entry = safe_float(tick.get('ask' if bullish else 'bid'), last_close)
@@ -2837,7 +2903,8 @@ class StateStore:
         tp = round_to_digits(vwap[-1], digits)
         confidence = 0.46 + min(max(18 - current_adx, 0.0) / 40.0, 0.16) + (0.06 if abs(last_close - range_mid) >= atr_last * 0.6 else 0.0)
         status = 'ready' if not guard_issues else 'guarded'
-        return self._build_signal(strategy_code='RANGE_FADE_VWAP', status=status, reason='Harga reject edge range dan punya ruang mean reversion balik ke VWAP.', direction=direction, entry=entry, sl=sl, tp=tp, confidence=confidence, guard_issues=guard_issues, context={'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'vwap': round(vwap[-1], digits), 'range_high': round(range_high, digits), 'range_low': round(range_low, digits)}, digits=digits)
+        reason = 'Harga reject edge range dan punya ruang mean reversion balik ke VWAP.' if session_context.get('allowed', True) else f"Fade range ada, tapi sesi {session_context.get('label')} di luar jam eksekusi yang diizinkan."
+        return self._build_signal(strategy_code='RANGE_FADE_VWAP', status=status, reason=reason, direction=direction, entry=entry, sl=sl, tp=tp, confidence=confidence, guard_issues=guard_issues, context={'adx': round(current_adx, 2), 'atr': round(atr_last, digits), 'vwap': round(vwap[-1], digits), 'range_high': round(range_high, digits), 'range_low': round(range_low, digits), 'session_context': session_context}, digits=digits)
 
     def _refresh_signal_engine(self, state: dict[str, Any]) -> None:
         engine = state.setdefault('signal_engine', {})
@@ -3162,7 +3229,7 @@ class StateStore:
         state = self.commit()
         signal = self._find_signal(state, signal_id)
         controls = state.get('operator_controls', {}) or {}
-        if controls.get('execution_blocked') and mode == 'execute':
+        if controls.get('execution_blocked'):
             raise HTTPException(status_code=409, detail=controls.get('execution_block_reason') or 'Operator config sedang memblok eksekusi broker.')
         if signal.get('status') not in {'ready', 'guarded'}:
             raise HTTPException(status_code=409, detail='Hanya signal actionable yang boleh di-approve/reject.')

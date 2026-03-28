@@ -28,3 +28,7 @@ scratch/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local runtime env
+.venv/
+uvicorn.log
