@@ -56,7 +56,7 @@ function pulseButton(button) {
 
 function openModal({ eyebrow, title, content }) {
   if (!modalShell) return;
-  modalEyebrow.textContent = eyebrow || 'Local tool';
+  modalEyebrow.textContent = eyebrow || 'Atlas';
   modalTitle.textContent = title || 'Editor';
   modalContent.innerHTML = content || '';
   modalShell.classList.remove('hidden');
@@ -68,7 +68,7 @@ function closeModal() {
   modalContent.innerHTML = '';
 }
 
-function showMessageModal(title, text, eyebrow = 'Action result') {
+function showMessageModal(title, text, eyebrow = 'Atlas update') {
   openModal({
     eyebrow,
     title,
@@ -86,6 +86,84 @@ function showMessageModal(title, text, eyebrow = 'Action result') {
 function formatNumber(value, fallback = '') {
   const num = Number(value);
   return Number.isFinite(num) ? String(num) : fallback;
+}
+
+function formatLot(value, fallback = '0.01') {
+  const num = Number(value);
+  return Number.isFinite(num) ? num.toFixed(2) : fallback;
+}
+
+function renderVolumeGuidance(guidance, signal) {
+  if (!guidance) return '';
+  const lines = Array.isArray(guidance.reason_lines) ? guidance.reason_lines : [];
+  const broker = guidance.broker_limits || {};
+  return `
+    <div class="rounded-2xl border border-cyan-400/20 bg-cyan-500/5 p-4 text-sm text-cyan-50">
+      <div class="grid gap-3 md:grid-cols-2">
+        <div>
+          <div class="text-xs uppercase tracking-[0.2em] text-cyan-300">Volume in lots</div>
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <span class="rounded-full bg-cyan-400/15 px-3 py-1 text-sm font-semibold text-cyan-100">Recommended ${formatLot(guidance.recommended_volume)} lot</span>
+            <span class="rounded-full bg-slate-950/70 px-3 py-1 text-sm font-semibold text-white">Default ${formatLot(guidance.default_volume ?? guidance.recommended_volume)} lot</span>
+            <span class="rounded-full bg-slate-950/70 px-3 py-1 text-sm font-semibold text-white">Selected ${formatLot(guidance.requested_volume ?? guidance.recommended_volume)} lot</span>
+          </div>
+        </div>
+        <div>
+          <div class="text-xs uppercase tracking-[0.2em] text-cyan-300">Broker lot rules</div>
+          <div class="mt-2 text-xs text-cyan-200">${signal?.status || 'signal'} · min ${formatLot(broker.min, '?')} · step ${formatLot(broker.step, '?')} · max ${formatLot(broker.max, '?')}</div>
+        </div>
+      </div>
+      <p class="mt-3 text-xs leading-5 text-cyan-100/85">${guidance.explanation || ''}</p>
+      ${lines.length ? `<ul class="mt-3 list-disc space-y-1 pl-5 text-xs leading-5 text-cyan-100/80">${lines.map((line) => `<li>${line}</li>`).join('')}</ul>` : ''}
+    </div>
+  `;
+}
+
+function renderRuntimeSummary(summary) {
+  const volume = summary?.volume || {};
+  const indicatorBasis = summary?.indicator_basis || {};
+  const params = Array.isArray(indicatorBasis.params) ? indicatorBasis.params : [];
+  const guards = Array.isArray(summary?.guard_status) ? summary.guard_status : [];
+  const strategies = Array.isArray(summary?.active_strategies) ? summary.active_strategies : [];
+  return `
+    <div class="space-y-4 text-sm text-slate-300">
+      <div class="rounded-2xl border border-white/10 bg-slate-950/50 p-4">
+        <div class="text-xs uppercase tracking-[0.2em] text-cyan-300">Effective runtime config</div>
+        <div class="mt-3 grid gap-3 md:grid-cols-2">
+          <div><strong>Primary strategy:</strong> ${summary?.strategy_name || '—'} ${summary?.strategy_code ? `(${summary.strategy_code})` : ''}</div>
+          <div><strong>Symbol / timeframe:</strong> ${summary?.symbol || '—'} · ${summary?.timeframe || '—'}</div>
+          <div><strong>Environment:</strong> ${summary?.environment || '—'} · Bot ${summary?.bot_status || '—'}</div>
+          <div><strong>Volume:</strong> ${formatLot(volume.effective_lot, '0.00')} lot · ${summary?.volume?.mode || '—'}</div>
+        </div>
+        <div class="mt-3 text-slate-400">${summary?.read_only_reason || ''}</div>
+      </div>
+
+      <div class="rounded-2xl border border-white/10 bg-slate-950/50 p-4">
+        <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Signal basis</div>
+        <div class="mt-2 leading-6">${summary?.signal_basis || '—'}</div>
+        <div class="mt-3 text-xs text-slate-400"><strong>Mandatory:</strong> ${(indicatorBasis.mandatory || []).join(' · ') || '—'}</div>
+        <div class="mt-2 text-xs text-slate-400"><strong>Optional:</strong> ${(indicatorBasis.optional || []).join(' · ') || '—'}</div>
+        ${params.length ? `<div class="mt-3 grid gap-2 md:grid-cols-2">${params.map((item) => `<div class="rounded-2xl border border-white/10 bg-slate-900/70 px-3 py-2"><div class="text-[11px] uppercase tracking-[0.18em] text-slate-500">${item.label}</div><div class="mt-1 text-sm text-white">${item.value}</div></div>`).join('')}</div>` : ''}
+      </div>
+
+      <div class="grid gap-4 lg:grid-cols-2">
+        <div class="rounded-2xl border border-white/10 bg-slate-950/50 p-4">
+          <div class="text-xs uppercase tracking-[0.2em] text-slate-500">SL / TP behavior</div>
+          <div class="mt-2 leading-6">${summary?.sl_tp_behavior || '—'}</div>
+          <div class="mt-3 text-xs text-slate-400">Broker min ${formatLot(volume?.broker_limits?.min, '0.00')} · step ${formatLot(volume?.broker_limits?.step, '0.00')} · max ${formatLot(volume?.broker_limits?.max, '0.00')}</div>
+        </div>
+        <div class="rounded-2xl border border-white/10 bg-slate-950/50 p-4">
+          <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Guard / permission status</div>
+          <div class="mt-3 space-y-2">${guards.map((item) => `<div class="rounded-2xl border border-white/10 bg-slate-900/70 px-3 py-2"><div class="flex items-center justify-between gap-3"><span class="text-white">${item.label}</span><span class="text-xs font-semibold ${item.status === 'PASS' ? 'text-emerald-300' : item.status === 'BLOCKED' ? 'text-rose-300' : 'text-amber-300'}">${item.status}</span></div><div class="mt-1 text-xs text-slate-400">${item.detail}</div></div>`).join('')}</div>
+        </div>
+      </div>
+
+      <div class="rounded-2xl border border-white/10 bg-slate-950/50 p-4">
+        <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Active strategy stack</div>
+        <div class="mt-3 space-y-2">${strategies.map((item) => `<div class="rounded-2xl border border-white/10 bg-slate-900/70 px-3 py-3"><div class="flex flex-wrap items-center gap-2"><span class="text-xs font-semibold text-blue-200">P${item.priority}</span><span class="text-xs text-slate-400">${item.style}</span><span class="font-medium text-white">${item.name}</span></div><div class="mt-2 text-xs text-slate-400">${item.code} · ${item.timeframe} · ${item.market}</div></div>`).join('')}</div>
+      </div>
+    </div>
+  `;
 }
 
 async function submitAction(payload, { reload = true, title = 'Broker action', eyebrow = 'Execution result' } = {}) {
@@ -188,6 +266,33 @@ function openPartialCloseModal(button) {
   });
 }
 
+async function confirmStartBot(button) {
+  const data = await fetchJSON('/api/runtime-summary');
+  const summary = data.runtime_summary || {};
+  openModal({
+    eyebrow: 'Start bot review',
+    title: 'Review runtime config before Start Bot',
+    content: `
+      <form id="start-bot-form" class="space-y-4">
+        ${renderRuntimeSummary(summary)}
+        <div class="rounded-2xl border border-dashed border-white/10 bg-slate-950/30 p-3 text-xs leading-5 text-slate-400">Tidak ada field manual di sini. Start Bot akan memakai config backend yang sama seperti summary di atas, jadi operator bisa lihat config efektif tanpa mengubah source of truth.</div>
+        <div class="flex justify-end gap-3 pt-2">
+          <button type="button" data-close-modal class="rounded-2xl border border-white/10 px-4 py-2 text-sm text-slate-300">Cancel</button>
+          <button type="submit" class="rounded-2xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-white">Confirm Start Bot</button>
+        </div>
+      </form>
+    `,
+  });
+
+  document.getElementById('start-bot-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const result = await postJSON('/api/actions', { action: 'start_bot', entity_id: null });
+    pushToast('Start Bot', result.message);
+    showMessageModal('Start Bot', `${result.message}\n\nRuntime: ${summary.strategy_name || '—'} · ${summary.symbol || '—'} · ${formatLot(summary?.volume?.effective_lot, '0.00')} lot`, 'Runtime confirmed');
+    window.setTimeout(() => window.location.reload(), 900);
+  });
+}
+
 async function runAction(button) {
   const action = button.dataset.apiAction;
   const entityId = button.dataset.entityId || null;
@@ -203,12 +308,17 @@ async function runAction(button) {
     return;
   }
 
+  if (action === 'start_bot') {
+    await confirmStartBot(button);
+    return;
+  }
+
   const data = await postJSON('/api/actions', { action, entity_id: entityId });
   pushToast('Saved', data.message);
 
   const modalActions = new Set(['view_rules', 'inspect_indicator', 'open_analytics', 'compare_strategy', 'inspect_performance', 'replay_trade', 'validate_mt5_path']);
   if (modalActions.has(action)) {
-    showMessageModal('Local insight', data.message);
+    showMessageModal('Atlas insight', data.message);
     return;
   }
 
@@ -489,6 +599,13 @@ async function openSignalModal(signalId, executeMode = false) {
   if (!signal) {
     throw new Error('Signal not found');
   }
+  const guidance = signal.volume_guidance || null;
+  const recommendedVolume = formatLot(guidance?.recommended_volume, '0.01');
+  const defaultVolume = formatLot(guidance?.default_volume ?? guidance?.recommended_volume, '0.01');
+  const brokerMin = formatLot(guidance?.broker_limits?.min, '0.01');
+  const brokerStep = formatLot(guidance?.broker_limits?.step, '0.01');
+  const brokerMax = formatLot(guidance?.broker_limits?.max, '100.00');
+  const planSource = signal.plan_source || null;
   openModal({
     eyebrow: executeMode ? 'Supervised confirm' : 'Signal preview',
     title: `${signal.strategy_code} ? ${signal.direction || 'WAIT'}`,
@@ -500,26 +617,40 @@ async function openSignalModal(signalId, executeMode = false) {
           <div class="mt-2"><strong>Confirm state:</strong> ${signal.confirm_status || 'new'}</div>
           <div class="mt-2"><strong>Reason:</strong> ${signal.reason}</div>
           <div class="mt-2"><strong>Plan:</strong> entry ${signal.entry ?? '?'} | SL ${signal.sl ?? '?'} | TP ${signal.tp ?? '?'} | RR ${signal.rr ?? '?'}</div>
+          ${planSource ? `<div class="mt-2"><strong>Plan source:</strong> ${planSource.label}</div><div class="mt-1 text-xs text-slate-400">${planSource.detail}</div>` : ''}
           <div class="mt-2 text-amber-300">${(signal.guard_issues || []).length ? `Guard issues: ${signal.guard_issues.join(', ')}` : 'No extra guard issue from evaluator.'}</div>
         </div>
+        ${renderVolumeGuidance(guidance, signal)}
         <div class="grid gap-4 md:grid-cols-2">
-          <label class="field"><span>Volume</span><input name="volume" type="number" min="0.01" max="100" step="0.01" value="0.01" required /></label>
+          <label class="field md:col-span-2">
+            <span>Volume (lots, editable)</span>
+            <input name="volume" type="number" min="${brokerMin}" max="${brokerMax}" step="${brokerStep}" value="${defaultVolume}" required />
+            <small class="mt-2 block text-xs text-slate-500">Broker min ${brokerMin} lot · step ${brokerStep} · max ${brokerMax}. Default diisi dari recommended/default volume Atlas, lalu tetap bisa kamu edit manual.</small>
+          </label>
           <label class="field"><span>Deviation</span><input name="deviation" type="number" min="0" max="50" step="1" placeholder="Default backend" /></label>
+          <label class="field"><span>Quick reset volume</span><button type="button" id="signal-volume-reset" class="mt-2 rounded-2xl border border-cyan-400/20 bg-cyan-500/10 px-4 py-2 text-sm font-medium text-cyan-100">Use default ${defaultVolume} lot</button></label>
           <label class="field md:col-span-2"><span>Comment</span><input name="comment" maxlength="31" value="${executeMode ? `Sig ${signal.strategy_code}` : `Preview ${signal.strategy_code}`}" /></label>
         </div>
+        <div class="rounded-2xl border border-dashed border-white/10 bg-slate-950/30 p-3 text-xs leading-5 text-slate-400">Workflow ini tetap supervised dan demo-safe. Preview tidak mengirim order. Execute tetap butuh signal sudah di-approve operator, MT5 handshake valid, spread lolos guard, dan execution live masih dijaga backend.</div>
         <div class="flex justify-end gap-3 pt-2">
           <button type="button" data-close-modal class="rounded-2xl border border-white/10 px-4 py-2 text-sm text-slate-300">Cancel</button>
-          <button type="submit" class="rounded-2xl ${executeMode ? 'bg-emerald-500' : 'bg-blue-500'} px-4 py-2 text-sm font-semibold text-white">${executeMode ? 'Confirm to supervised execution' : 'Preview to execution layer'}</button>
+          <button type="submit" class="rounded-2xl ${executeMode ? 'bg-emerald-500' : 'bg-blue-500'} px-4 py-2 text-sm font-semibold text-white">${executeMode ? 'Confirm supervised execution' : 'Preview with selected volume'}</button>
         </div>
       </form>
     `,
   });
 
+  document.getElementById('signal-volume-reset')?.addEventListener('click', () => {
+    const input = document.querySelector('#signal-confirm-form input[name="volume"]');
+    if (input) input.value = defaultVolume;
+  });
+
   document.getElementById('signal-confirm-form')?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const selectedVolume = Number(form.get('volume'));
     const payload = {
-      volume: Number(form.get('volume')),
+      volume: selectedVolume,
       deviation: form.get('deviation') ? Number(form.get('deviation')) : null,
       comment: form.get('comment')?.toString() || null,
       mode: executeMode ? 'execute' : 'preview',
@@ -527,10 +658,11 @@ async function openSignalModal(signalId, executeMode = false) {
     };
     const result = await postJSON(`/api/signals/${signalId}/confirm`, payload);
     const outcome = result.confirm_status || result.status;
-    pushToast(executeMode ? 'Signal confirmed' : 'Signal previewed', result.message || outcome);
+    const planVolume = result.plan?.volume ?? selectedVolume;
+    pushToast(executeMode ? 'Signal confirmed' : 'Signal previewed', `${result.message || outcome} | volume ${formatLot(planVolume)} lot`);
     showMessageModal(
       executeMode ? 'Signal confirmed' : 'Signal preview',
-      `${result.message || `Status: ${result.status}`}\nEvaluator: ${result.signal_status || signal.status}\nConfirm state: ${outcome}`
+      `${result.message || `Status: ${result.status}`}\nEvaluator: ${result.signal_status || signal.status}\nConfirm state: ${outcome}\nVolume: ${formatLot(planVolume)} lot\nSuggested: ${formatLot(result.plan?.volume_guidance?.recommended_volume ?? guidance?.recommended_volume)} lot`
     );
     window.setTimeout(() => window.location.reload(), 900);
   });
@@ -570,6 +702,7 @@ async function openSignalDecisionModal(signalId, decision) {
           <div class="mt-2"><strong>Plan:</strong> entry ${signal.entry ?? '?'} | SL ${signal.sl ?? '?'} | TP ${signal.tp ?? '?'} | RR ${signal.rr ?? '?'}</div>
           <div class="mt-2"><strong>Reason:</strong> ${signal.reason}</div>
         </div>
+        ${renderVolumeGuidance(signal.volume_guidance || null, signal)}
         <label class="field"><span>Note</span><textarea name="note" rows="4" placeholder="Catatan operator (opsional)"></textarea></label>
         <div class="flex justify-end gap-3 pt-2">
           <button type="button" data-close-modal class="rounded-2xl border border-white/10 px-4 py-2 text-sm text-slate-300">Cancel</button>

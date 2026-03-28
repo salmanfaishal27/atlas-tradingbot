@@ -4,19 +4,141 @@
   <div class="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
     <div>
       <div class="text-xs uppercase tracking-[0.24em] text-slate-500">Command center</div>
-      <h1 class="mt-2 text-3xl font-semibold text-white">Dashboard Overview</h1>
-      <p class="mt-2 max-w-2xl text-sm text-slate-400">Ringkasan health bot, posisi aktif, readiness MT5 demo, dan fokus setup default untuk stack XAUUSD.</p>
+      <h1 class="mt-2 text-3xl font-semibold text-white">Atlas Overview</h1>
+      <p class="mt-2 max-w-2xl text-sm text-slate-400">Ringkasan operasi Atlas: status run loop, MT5 demo, posisi aktif, auto-trading demo, dan fokus setup XAUUSD.</p>
     </div>
     <div class="flex flex-wrap gap-3">
-      <button data-api-action="start_bot" class="mock-button rounded-2xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-emerald-950/25">Arm Bot</button>
-      <button data-api-action="pause_bot" class="mock-button rounded-2xl bg-amber-400 px-4 py-2.5 text-sm font-semibold text-slate-950">Pause</button>
+      <button data-api-action="start_bot" class="mock-button rounded-2xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-emerald-950/25">Start Auto-Trading Demo</button>
+      <button data-api-action="stop_bot" class="mock-button rounded-2xl bg-amber-400 px-4 py-2.5 text-sm font-semibold text-slate-950">Stop Auto-Trading Demo</button>
       <button data-api-action="refresh_snapshot" class="mock-button rounded-2xl border border-white/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-200">Refresh</button>
       <button data-api-action="rescan_mt5" class="mock-button rounded-2xl border border-cyan-400/20 bg-cyan-500/10 px-4 py-2.5 text-sm font-semibold text-cyan-200">Rescan MT5</button>
     </div>
   </div>
 
+  <div class="rounded-3xl border border-emerald-400/20 bg-emerald-500/5 px-5 py-4">
+    <div class="text-xs font-semibold uppercase tracking-[0.24em] text-emerald-300">Operator control</div>
+    <div class="mt-2 text-sm text-emerald-100">Start Auto-Trading Demo = mengaktifkan auto-trading demo dan menjalankan loop scan/trailing. Order tetap hanya bisa terkirim kalau environment DEMO, handshake MT5 valid, <code>ATLAS_ENABLE_MT5_ORDERS=true</code>, dan semua safeguard lolos. Stop mematikan loop serta auto-trading sampai Start ditekan lagi.</div>
+  </div>
+
+  <section class="panel rounded-3xl p-6">
+    <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+      <div>
+        <div class="text-xs uppercase tracking-[0.24em] text-cyan-300">Runtime config summary</div>
+        <h2 class="mt-2 text-lg font-semibold text-white">Config yang akan dipakai saat Start Bot</h2>
+        <p class="mt-2 max-w-3xl text-sm text-slate-400">Read-only supaya operator bisa lihat source of truth runtime tanpa input manual yang bikin config lari dari backend.</p>
+      </div>
+      <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-4 py-3 text-sm text-slate-300">
+        <div class="text-xs uppercase tracking-[0.24em] text-slate-500">Read-only mode</div>
+        <div class="mt-2 text-white">{{ runtime_summary.read_only_reason }}</div>
+      </div>
+    </div>
+
+    <div class="mt-6 grid gap-4 lg:grid-cols-4">
+      <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4">
+        <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Primary strategy</div>
+        <div class="mt-2 text-lg font-semibold text-white">{{ runtime_summary.strategy_name }}</div>
+        <div class="mt-2 text-sm text-slate-400">{{ runtime_summary.strategy_code or '—' }} · {{ runtime_summary.timeframe }}</div>
+      </div>
+      <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4">
+        <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Symbol / env</div>
+        <div class="mt-2 text-lg font-semibold text-white">{{ runtime_summary.symbol }}</div>
+        <div class="mt-2 text-sm text-slate-400">{{ runtime_summary.environment }} · Bot {{ runtime_summary.bot_status }}</div>
+      </div>
+      <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4">
+        <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Volume mode</div>
+        <div class="mt-2 text-lg font-semibold text-white">{{ '%.2f'|format(runtime_summary.volume.effective_lot or 0) }} lot</div>
+        <div class="mt-2 text-sm text-slate-400">{{ runtime_summary.volume.mode }}</div>
+      </div>
+      <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4">
+        <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Guard summary</div>
+        <div class="mt-2 text-lg font-semibold text-white">{{ runtime_summary.guard_status | length }} checks</div>
+        <div class="mt-2 text-sm text-slate-400">{{ runtime_summary.guard_summary }}</div>
+      </div>
+    </div>
+
+    <div class="mt-6 grid gap-6 xl:grid-cols-3">
+      <div class="xl:col-span-2 space-y-4">
+        <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-5">
+          <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Signal / indicator basis</div>
+          <div class="mt-3 text-sm leading-6 text-slate-300">{{ runtime_summary.signal_basis }}</div>
+          <div class="mt-4 grid gap-4 md:grid-cols-2">
+            <div>
+              <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Mandatory indicators</div>
+              <div class="mt-2 text-sm text-white">{{ runtime_summary.indicator_basis.mandatory | join(' · ') if runtime_summary.indicator_basis.mandatory else '—' }}</div>
+            </div>
+            <div>
+              <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Optional indicators</div>
+              <div class="mt-2 text-sm text-white">{{ runtime_summary.indicator_basis.optional | join(' · ') if runtime_summary.indicator_basis.optional else '—' }}</div>
+            </div>
+          </div>
+          <div class="mt-4 grid gap-3 md:grid-cols-2">
+            {% for param in runtime_summary.indicator_basis.params %}
+            <div class="rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3">
+              <div class="text-xs uppercase tracking-[0.2em] text-slate-500">{{ param.label }}</div>
+              <div class="mt-1 text-sm font-medium text-white">{{ param.value }}</div>
+            </div>
+            {% else %}
+            <div class="rounded-2xl border border-dashed border-white/10 bg-slate-950/40 px-4 py-5 text-sm text-slate-400 md:col-span-2">Belum ada parameter indicator yang bisa diringkas.</div>
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-5">
+          <div class="text-xs uppercase tracking-[0.2em] text-slate-500">SL / TP behavior</div>
+          <div class="mt-3 text-sm leading-6 text-slate-300">{{ runtime_summary.sl_tp_behavior }}</div>
+        </div>
+
+        <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-5">
+          <div class="flex items-center justify-between gap-3">
+            <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Active strategy stack</div>
+            <div class="text-xs text-slate-500">Execution order: {{ runtime_summary.execution_order | join(' → ') if runtime_summary.execution_order else '—' }}</div>
+          </div>
+          <div class="mt-4 space-y-3">
+            {% for item in runtime_summary.active_strategies %}
+            <div class="rounded-2xl border border-white/10 bg-slate-950/60 p-4">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="rounded-full bg-blue-500/15 px-3 py-1 text-xs font-semibold text-blue-200">P{{ item.priority }}</span>
+                <span class="rounded-full bg-slate-800 px-3 py-1 text-xs font-semibold text-slate-300">{{ item.style }}</span>
+                <span class="text-sm font-semibold text-white">{{ item.name }}</span>
+              </div>
+              <div class="mt-3 text-sm text-slate-300">{{ item.signal_basis }}</div>
+              <div class="mt-3 text-xs text-slate-500">{{ item.code }} · {{ item.timeframe }} · {{ item.market }}</div>
+            </div>
+            {% else %}
+            <div class="rounded-2xl border border-dashed border-white/10 bg-slate-950/40 px-4 py-5 text-sm text-slate-400">Tidak ada strategy aktif. Bot tidak punya stack execution yang bisa dijalankan.</div>
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+
+      <div class="space-y-4">
+        <div class="rounded-2xl border border-cyan-400/20 bg-cyan-500/5 p-5 text-cyan-50">
+          <div class="text-xs uppercase tracking-[0.2em] text-cyan-300">Effective volume</div>
+          <div class="mt-2 text-2xl font-semibold text-white">{{ '%.2f'|format(runtime_summary.volume.effective_lot or 0) }} lot</div>
+          <div class="mt-2 text-sm text-cyan-100">{{ runtime_summary.volume.explanation }}</div>
+          <div class="mt-4 text-xs text-cyan-200">Broker rule: min {{ '%.2f'|format(runtime_summary.volume.broker_limits.min or 0) }} · step {{ '%.2f'|format(runtime_summary.volume.broker_limits.step or 0) }} · max {{ '%.2f'|format(runtime_summary.volume.broker_limits.max or 0) }}</div>
+        </div>
+
+        <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-5">
+          <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Guard / permission status</div>
+          <div class="mt-4 space-y-3">
+            {% for item in runtime_summary.guard_status %}
+            <div class="rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3">
+              <div class="flex items-center justify-between gap-3">
+                <div class="text-sm font-medium text-white">{{ item.label }}</div>
+                <span class="rounded-full px-3 py-1 text-[11px] font-semibold {% if item.status == 'PASS' %}bg-emerald-500/15 text-emerald-300{% elif item.status == 'BLOCKED' %}bg-rose-500/15 text-rose-300{% else %}bg-amber-500/15 text-amber-300{% endif %}">{{ item.status }}</span>
+              </div>
+              <div class="mt-2 text-xs leading-5 text-slate-400">{{ item.detail }}</div>
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <div class="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
-    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Bot Status</div><div class="mt-3 text-2xl font-semibold text-white">{{ bot_status }}</div><div class="mt-2 text-xs text-slate-500">{{ bot_mode }}</div></div>
+    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Bot Status</div><div class="mt-3 text-2xl font-semibold text-white">{{ bot_status }}</div><div class="mt-2 text-xs text-slate-500">{% if bot_status == 'RUNNING' %}Auto-trading demo aktif; loop scan/trailing sedang berjalan{% elif bot_status == 'ARMED' %}Auto-trading demo sudah diminta; menunggu handshake MT5 lalu loop aktif{% else %}Semua loop dan auto-trading berhenti sampai Start Auto-Trading Demo diklik{% endif %}</div></div>
     <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">MT5 Status</div><div class="mt-3 text-2xl font-semibold text-white">{{ mt5_status }}</div><div class="mt-2 text-xs text-slate-500">{{ mt5.module_status }}</div></div>
     <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Readiness</div><div class="mt-3 text-2xl font-semibold text-emerald-300">{{ bot_readiness_score }}%</div><div class="mt-2 text-xs text-slate-500">{{ readiness_label }}</div></div>
     <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Spread</div><div class="mt-3 text-2xl font-semibold text-white">{{ spread }}</div><div class="mt-2 text-xs text-slate-500">Guard {{ risk_profile.spread_guard_pts }} pts</div></div>
@@ -24,6 +146,7 @@
     <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Drawdown</div><div class="mt-3 text-2xl font-semibold text-white">{{ drawdown }}</div><div class="mt-2 text-xs text-slate-500">Cap {{ risk_profile.max_daily_loss_pct }}%</div></div>
     <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Open Positions</div><div class="mt-3 text-2xl font-semibold text-white">{{ open_positions }}</div><div class="mt-2 text-xs text-slate-500">Max {{ risk_profile.max_open_positions }}</div></div>
     <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Environment</div><div class="mt-3 text-2xl font-semibold text-white">{{ environment }}</div><div class="mt-2 text-xs text-slate-500">{{ execution_model }}</div></div>
+    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Auto-Trading Demo</div><div class="mt-3 text-2xl font-semibold text-white">{{ auto_trading.status }}</div><div class="mt-2 text-xs text-slate-500">{{ auto_trading.last_decision }}</div></div>
   </div>
 
 
@@ -69,9 +192,17 @@
             <div>Terminal path: <span class="text-white break-all">{{ mt5.terminal_path or 'Belum ada' }}</span></div>
             <div>Selected by: <span class="text-white">{{ mt5.selected_path_source }}</span></div>
             <div>Requested symbol: <span class="text-white">{{ mt5.symbol_profile.requested_symbol }}</span></div>
+            <div>Package runtime: <span class="text-white">{% if mt5.package_available %}AVAILABLE{% else %}MISSING{% endif %}</span></div>
+            <div>Initialize mode: <span class="text-white">{{ mt5.initialize_mode or 'not_attempted' }}</span></div>
+            <div>Login state hint: <span class="text-white">{{ mt5.login_state_hint }}</span></div>
             <div>Last runtime sync: <span class="text-white">{{ mt5.last_runtime_sync or 'Belum ada' }}</span></div>
             <div>Last error: <span class="text-white">{{ mt5.last_error or 'None' }}</span></div>
           </div>
+          {% if mt5.last_error and 'Service is not available' in mt5.last_error %}
+          <div class="mt-4 rounded-2xl border border-amber-400/20 bg-amber-500/5 px-4 py-3 text-sm text-amber-100">
+            Server broker/demo sedang tidak available. Ini biasanya masalah service/session MT5, bukan tombol web. Coba cek terminal MT5, login ulang saat service tersedia, atau tunggu market/session broker aktif.
+          </div>
+          {% endif %}
           <div class="mt-4 flex flex-wrap gap-3">
             <button data-api-action="validate_mt5_path" class="mock-button rounded-2xl border border-white/10 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200">Validate Path</button>
             <button data-api-action="rescan_mt5" class="mock-button rounded-2xl bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-950">Rescan</button>
@@ -140,14 +271,16 @@
 
     <section class="panel rounded-3xl p-6">
       <div class="mb-5">
-        <h2 class="text-lg font-semibold text-white">Order Path Guard</h2>
-        <p class="text-sm text-slate-400">Surface eksekusi sudah ada, tapi tetap dijaga sampai diverifikasi.</p>
+        <h2 class="text-lg font-semibold text-white">Execution Guard</h2>
+        <p class="text-sm text-slate-400">Eksekusi nyata hanya untuk akun demo dan tetap lewat safeguard broker + Atlas.</p>
       </div>
       <div class="space-y-3 text-sm text-slate-300">
         <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-4 py-3 flex items-center justify-between"><span>Execution enabled</span><span class="text-white">{% if mt5.order_execution_enabled %}YES{% else %}NO{% endif %}</span></div>
         <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-4 py-3 flex items-center justify-between"><span>Positions synced</span><span class="text-white">{{ mt5.positions_synced }}</span></div>
         <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-4 py-3 flex items-center justify-between"><span>Pending orders</span><span class="text-white">{{ mt5.orders_synced }}</span></div>
         <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-4 py-3"><div class="text-slate-400">Guard</div><div class="mt-2 text-white">{{ mt5.order_execution_guard }}</div></div>
+        <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-4 py-3"><div class="text-slate-400">Auto-trading demo state</div><div class="mt-2 text-white">{{ auto_trading.last_decision }}</div></div>
+        <div class="rounded-2xl border border-white/10 bg-slate-900/70 px-4 py-3"><div class="text-slate-400">Broker history sync</div><div class="mt-2 text-white">{{ mt5.history.message if mt5.history else 'Belum ada broker history sync.' }}</div></div>
       </div>
     </section>
   </div>
@@ -179,7 +312,7 @@
       <div class="mb-5 flex items-center justify-between gap-4">
         <div>
           <h2 class="text-lg font-semibold text-white">Live Signal Queue</h2>
-          <p class="text-sm text-slate-400">Signal dari candle MT5 live. Sekarang lewat cadence terkontrol + approval operator sebelum execute.</p>
+          <p class="text-sm text-slate-400">Signal dari candle MT5 live. Scan hanya aktif setelah operator klik Start Auto-Trading Demo, lalu berhenti penuh saat klik Stop Auto-Trading Demo.</p>
           <p class="mt-2 text-xs text-slate-500">{{ signal_engine.status }} | {{ signal_engine.summary }}</p>
           <p class="mt-1 text-xs text-slate-500">Cadence {{ signal_engine.cadence_seconds }}s ? Last scan {{ signal_engine.last_scan or 'Belum ada' }} ? Next {{ signal_engine.next_scan_due or 'Belum dijadwalkan' }}</p>
         </div>
@@ -205,6 +338,33 @@
                 <div><div class="text-slate-500">RR / Confidence</div><div class="mt-1 font-semibold text-white">{{ s.rr or '?' }} ? {{ '%.0f'|format((s.confidence or 0) * 100) }}%</div></div>
               </div>
               <div class="rounded-2xl border border-white/10 bg-slate-950/50 px-4 py-3 text-sm text-slate-300">{{ s.reason }}</div>
+              {% if s.plan_source %}
+              <div class="rounded-2xl border {% if s.plan_source.kind == 'signal' %}border-emerald-400/20 bg-emerald-500/5 text-emerald-100{% else %}border-amber-400/20 bg-amber-500/5 text-amber-100{% endif %} px-4 py-3 text-sm">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-xs uppercase tracking-[0.2em] {% if s.plan_source.kind == 'signal' %}text-emerald-300{% else %}text-amber-300{% endif %}">Plan source</span>
+                  <span class="rounded-full {% if s.plan_source.kind == 'signal' %}bg-emerald-400/15 text-emerald-100{% else %}bg-amber-400/15 text-amber-100{% endif %} px-3 py-1 text-sm font-semibold">{{ s.plan_source.label }}</span>
+                </div>
+                <div class="mt-2 text-xs {% if s.plan_source.kind == 'signal' %}text-emerald-100/80{% else %}text-amber-100/80{% endif %}">{{ s.plan_source.detail }}</div>
+              </div>
+              {% endif %}
+              {% if s.volume_guidance %}
+              <div class="rounded-2xl border border-cyan-400/20 bg-cyan-500/5 px-4 py-3 text-sm text-cyan-100">
+                <div class="grid gap-3 md:grid-cols-2">
+                  <div>
+                    <div class="text-xs uppercase tracking-[0.2em] text-cyan-300">Volume in lots</div>
+                    <div class="mt-2 flex flex-wrap items-center gap-2">
+                      <span class="rounded-full bg-cyan-400/15 px-3 py-1 text-sm font-semibold text-cyan-100">Recommended {{ '%.2f'|format(s.volume_guidance.recommended_volume or 0) }} lot</span>
+                      <span class="rounded-full bg-slate-900/80 px-3 py-1 text-sm font-semibold text-white">Default {{ '%.2f'|format(s.volume_guidance.default_volume or s.volume_guidance.recommended_volume or 0) }} lot</span>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="text-xs uppercase tracking-[0.2em] text-cyan-300">Broker lot rules</div>
+                    <div class="mt-2 text-xs text-cyan-200">Min {{ '%.2f'|format(s.volume_guidance.broker_limits.min or 0) }} · Step {{ '%.2f'|format(s.volume_guidance.broker_limits.step or 0) }} · Max {{ '%.2f'|format(s.volume_guidance.broker_limits.max or 0) }}</div>
+                  </div>
+                </div>
+                <div class="mt-3 text-xs text-cyan-100/80">{{ s.volume_guidance.explanation }}</div>
+              </div>
+              {% endif %}
               {% if s.guard_issues %}<div class="text-xs text-amber-300">Guard issues: {{ s.guard_issues | join(', ') }}</div>{% endif %}
               {% if s.confirmed_at %}<div class="text-xs text-slate-500">Last confirm state at {{ s.confirmed_at }}</div>{% endif %}
             </div>
