@@ -7,6 +7,8 @@ import json
 import math
 import os
 import re
+import threading
+import time
 import uuid
 from copy import deepcopy
 from datetime import datetime, timedelta
@@ -60,6 +62,7 @@ except Exception:  # pragma: no cover - fallback for runtimes without tzdata
 AUTO_TRADE_MIN_CONFIDENCE = float(os.getenv("ATLAS_AUTO_TRADE_MIN_CONFIDENCE", "0.60"))
 AUTO_TRADE_COOLDOWN_SECONDS = float(os.getenv("ATLAS_AUTO_TRADE_COOLDOWN_SECONDS", "120"))
 AUTO_TRADE_ALLOWED = os.getenv("ATLAS_ENABLE_AUTO_TRADING", "true").lower() in {"1", "true", "yes", "on"}
+RUNTIME_LOOP_SECONDS = max(1.0, float(os.getenv("ATLAS_RUNTIME_LOOP_SECONDS", "2.0")))
 
 
 def now_local() -> datetime:
@@ -991,6 +994,20 @@ DEFAULT_STATE: dict[str, Any] = {
         "execution_block_reason": "",
         "summary": "",
     },
+    "runtime_daemon": {
+        "enabled": True,
+        "status": "idle",
+        "loop_seconds": RUNTIME_LOOP_SECONDS,
+        "started_at": None,
+        "stopped_at": None,
+        "last_tick_at": None,
+        "last_success_at": None,
+        "next_tick_due": None,
+        "last_error": None,
+        "tick_count": 0,
+        "thread_name": None,
+        "source": "startup-loop",
+    },
     "bot_ready": False,
     "bot_readiness_score": 40,
     "readiness_label": "Menunggu handshake MT5 real.",
@@ -1487,6 +1504,9 @@ class StateStore:
     def __init__(self, path: Path):
         self.path = path
         self.bridge = MT5Bridge()
+        self._lock = threading.RLock()
+        self._runtime_stop = threading.Event()
+        self._runtime_thread: threading.Thread | None = None
         self.state = self._load()
 
     def _load(self) -> dict[str, Any]:
@@ -1505,6 +1525,27 @@ class StateStore:
         with self.path.open("w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, ensure_ascii=False)
 
+    def _refresh_runtime_daemon_snapshot(self, state: dict[str, Any]) -> None:
+        daemon_state = state.setdefault("runtime_daemon", {})
+        daemon_state.setdefault("enabled", True)
+        daemon_state["loop_seconds"] = float(daemon_state.get("loop_seconds") or RUNTIME_LOOP_SECONDS)
+        daemon_state["thread_name"] = self._runtime_thread.name if self._runtime_thread else daemon_state.get("thread_name")
+        if self._runtime_thread and self._runtime_thread.is_alive():
+            daemon_state["status"] = "running"
+        elif self._runtime_stop.is_set() and daemon_state.get("started_at"):
+            daemon_state["status"] = "stopped"
+        elif daemon_state.get("status") not in {"error", "running", "stopped"}:
+            daemon_state["status"] = "idle"
+        last_tick = daemon_state.get("last_tick_at")
+        if last_tick:
+            try:
+                due_at = datetime.fromisoformat(last_tick).timestamp() + daemon_state["loop_seconds"]
+                daemon_state["next_tick_due"] = datetime.fromtimestamp(due_at, tz=now_local().tzinfo).isoformat(timespec="seconds")
+            except ValueError:
+                daemon_state["next_tick_due"] = None
+        else:
+            daemon_state["next_tick_due"] = None
+
     def _ensure_shape(self, data: dict[str, Any]) -> dict[str, Any]:
         return self._deep_merge(deepcopy(DEFAULT_STATE), data)
 
@@ -1517,14 +1558,78 @@ class StateStore:
         return deepcopy(override)
 
     def get(self) -> dict[str, Any]:
-        state = deepcopy(self.state)
-        self.recalculate(state)
-        return state
+        with self._lock:
+            state = deepcopy(self.state)
+            self.recalculate(state)
+            self._refresh_runtime_daemon_snapshot(state)
+            return state
 
     def commit(self) -> dict[str, Any]:
-        self.recalculate(self.state)
-        self._save()
-        return self.get()
+        with self._lock:
+            self.recalculate(self.state)
+            self._refresh_runtime_daemon_snapshot(self.state)
+            self._save()
+            return deepcopy(self.state)
+
+    def runtime_tick(self) -> dict[str, Any]:
+        with self._lock:
+            daemon_state = self.state.setdefault("runtime_daemon", {})
+            daemon_state["started_at"] = daemon_state.get("started_at") or iso_now()
+            daemon_state["last_tick_at"] = iso_now()
+            daemon_state["tick_count"] = int(daemon_state.get("tick_count") or 0) + 1
+            daemon_state["status"] = "running"
+            daemon_state["last_error"] = None
+            try:
+                self.recalculate(self.state)
+                daemon_state["last_success_at"] = iso_now()
+            except Exception as exc:
+                daemon_state["status"] = "error"
+                daemon_state["last_error"] = str(exc)
+                self._refresh_runtime_daemon_snapshot(self.state)
+                self._save()
+                raise
+            self._refresh_runtime_daemon_snapshot(self.state)
+            self._save()
+            return deepcopy(self.state)
+
+    def start_runtime_daemon(self) -> None:
+        with self._lock:
+            daemon_state = self.state.setdefault("runtime_daemon", {})
+            if self._runtime_thread and self._runtime_thread.is_alive():
+                self._refresh_runtime_daemon_snapshot(self.state)
+                return
+            self._runtime_stop.clear()
+            daemon_state.setdefault("started_at", iso_now())
+            daemon_state["started_at"] = daemon_state.get("started_at") or iso_now()
+            daemon_state["stopped_at"] = None
+            daemon_state["status"] = "running"
+            daemon_state["source"] = "startup-loop"
+            thread = threading.Thread(target=self._runtime_loop, name="atlas-runtime-daemon", daemon=True)
+            self._runtime_thread = thread
+            daemon_state["thread_name"] = thread.name
+            self._save()
+            thread.start()
+
+    def stop_runtime_daemon(self) -> None:
+        thread = self._runtime_thread
+        self._runtime_stop.set()
+        if thread and thread.is_alive():
+            thread.join(timeout=max(RUNTIME_LOOP_SECONDS * 2, 2.0))
+        with self._lock:
+            daemon_state = self.state.setdefault("runtime_daemon", {})
+            daemon_state["status"] = "stopped"
+            daemon_state["stopped_at"] = iso_now()
+            self._refresh_runtime_daemon_snapshot(self.state)
+            self._save()
+
+    def _runtime_loop(self) -> None:
+        while not self._runtime_stop.is_set():
+            try:
+                self.runtime_tick()
+            except Exception:
+                time.sleep(min(RUNTIME_LOOP_SECONDS, 5.0))
+            if self._runtime_stop.wait(RUNTIME_LOOP_SECONDS):
+                break
 
     def recalculate(self, state: dict[str, Any]) -> None:
         self._refresh_mt5_discovery(state)
@@ -1592,10 +1697,12 @@ class StateStore:
         controls['effective_strategy_codes'] = effective_codes
 
         effective_indicators: list[str] = []
+        controls['single_indicator_execution_ready'] = False
+        controls['single_indicator_execution_reason'] = 'Belum live-safe. Evaluator Atlas yang aktif masih strategy-level multi-signal; belum ada order plan yang divalidasi khusus per-indicator.'
         if controls['indicator_mode'] == 'single_indicator_review' and selected_indicator:
             effective_indicators = [selected_indicator]
             controls['execution_blocked'] = True
-            controls['execution_block_reason'] = 'Single-indicator mode saat ini hanya untuk review/simulation. Evaluator strategy Atlas masih multi-signal, jadi eksekusi broker diblok supaya operator tidak salah anggap ini live-safe.'
+            controls['execution_block_reason'] = 'Single-indicator mode tetap diblok untuk broker execution. Evaluator strategy Atlas masih multi-signal, jadi satu indikator belum punya edge/risk model/order QA yang cukup untuk live-safe demo execution.'
         else:
             indicator_set: list[str] = []
             for strategy in strategies:
@@ -3235,6 +3342,8 @@ class StateStore:
                 "effective_indicator_names": controls.get('effective_indicator_names', []),
                 "execution_blocked": bool(controls.get('execution_blocked')),
                 "execution_block_reason": controls.get('execution_block_reason'),
+                "single_indicator_execution_ready": bool(controls.get('single_indicator_execution_ready')),
+                "single_indicator_execution_reason": controls.get('single_indicator_execution_reason'),
                 "summary": controls.get('summary'),
             },
             "signal_basis": primary_profile.get("signal_basis") if primary_profile else "No active strategy",
@@ -3262,7 +3371,9 @@ class StateStore:
                 "signal_engine": str((state.get('signal_engine') or {}).get('status') or 'unknown'),
                 "trailing": str((mt5_state.get('trailing') or {}).get('status') or 'unknown'),
                 "auto_trading": str((state.get('auto_trading') or {}).get('status') or 'unknown'),
+                "runtime_daemon": str((state.get('runtime_daemon') or {}).get('status') or 'unknown'),
             },
+            "runtime_daemon": deepcopy(state.get('runtime_daemon') or {}),
             "audit_summary": {
                 "broker_history_source": (mt5_state.get('history') or {}).get('source_truth') or 'MT5 runtime snapshot',
                 "closed_trade_count": (mt5_state.get('history') or {}).get('closed_trade_count', 0),
@@ -3334,9 +3445,20 @@ class StateStore:
 
 
 store = StateStore(STATE_FILE)
+store.commit()
 app = FastAPI(title="Atlas Trading Dashboard")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 templates = Jinja2Templates(str(TEMPLATES_DIR))
+
+
+@app.on_event("startup")
+def startup_runtime_daemon() -> None:
+    store.start_runtime_daemon()
+
+
+@app.on_event("shutdown")
+def shutdown_runtime_daemon() -> None:
+    store.stop_runtime_daemon()
 
 
 def render(request: Request, template_name: str, extra: dict | None = None):

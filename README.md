@@ -4,8 +4,10 @@ Local-first FastAPI dashboard for supervised XAUUSD demo trading with MT5.
 
 ## What it does
 - MT5 path discovery + handshake snapshot
+- Background runtime daemon (`ATLAS_RUNTIME_LOOP_SECONDS`, default 2s) so scan/trailing/runtime refresh no longer depend on page requests
 - Guarded supervised execution flow
 - Live signal engine for 4 strategies
+- Honest single-indicator handling: review-only, explicitly blocked from broker execution until a true per-indicator execution model exists
 - Local performance analytics from saved trade/signal history
 - Local persistence only (`data/dashboard_state.json` is ignored by git)
 
