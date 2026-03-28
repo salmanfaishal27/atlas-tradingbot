@@ -5,11 +5,12 @@
     <div>
       <div class="text-xs uppercase tracking-[0.24em] text-slate-500">Command center</div>
       <h1 class="mt-2 text-3xl font-semibold text-white">Atlas Overview</h1>
-      <p class="mt-2 max-w-2xl text-sm text-slate-400">Ringkasan operasi Atlas: status run loop, MT5 demo, posisi aktif, auto-trading demo, dan fokus setup XAUUSD.</p>
+      <p class="mt-2 max-w-2xl text-sm text-slate-400">Ringkasan operasi Atlas: status run loop, environment DEMO/REAL, posisi aktif, auto-trading session, dan fokus setup XAUUSD.</p>
     </div>
     <div class="flex flex-wrap gap-3">
-      <button data-api-action="start_bot" class="mock-button rounded-2xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-emerald-950/25">Start Auto-Trading Demo</button>
-      <button data-api-action="stop_bot" class="mock-button rounded-2xl bg-amber-400 px-4 py-2.5 text-sm font-semibold text-slate-950">Stop Auto-Trading Demo</button>
+      <button data-api-action="start_bot" class="mock-button rounded-2xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-emerald-950/25">Start Bot</button>
+      <button data-api-action="stop_bot" class="mock-button rounded-2xl bg-amber-400 px-4 py-2.5 text-sm font-semibold text-slate-950">Stop Bot</button>
+      <button data-api-action="emergency_stop" class="mock-button rounded-2xl bg-rose-500 px-4 py-2.5 text-sm font-semibold text-white">Emergency Stop</button>
       <button data-api-action="refresh_snapshot" class="mock-button rounded-2xl border border-white/10 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-200">Refresh</button>
       <button data-open-editor="operator-config" class="mock-button rounded-2xl border border-fuchsia-400/20 bg-fuchsia-500/10 px-4 py-2.5 text-sm font-semibold text-fuchsia-100">Operator Config</button>
       <button data-api-action="rescan_mt5" class="mock-button rounded-2xl border border-cyan-400/20 bg-cyan-500/10 px-4 py-2.5 text-sm font-semibold text-cyan-200">Rescan MT5</button>
@@ -18,7 +19,7 @@
 
   <div class="rounded-3xl border border-emerald-400/20 bg-emerald-500/5 px-5 py-4">
     <div class="text-xs font-semibold uppercase tracking-[0.24em] text-emerald-300">Operator control</div>
-    <div class="mt-2 text-sm text-emerald-100">Start Auto-Trading Demo = mengaktifkan auto-trading demo dan menjalankan loop scan/trailing. Order tetap hanya bisa terkirim kalau environment DEMO, handshake MT5 valid, <code>ATLAS_ENABLE_MT5_ORDERS=true</code>, dan semua safeguard lolos. Stop mematikan loop serta auto-trading sampai Start ditekan lagi.</div>
+    <div class="mt-2 text-sm text-emerald-100">Pilih environment dulu di Operator Config. Start Bot = otorisasi session trading aktif untuk environment itu. Kalau mode REAL dipilih, sesudah Start bot boleh trade otomatis tanpa approval per order, tapi tetap wajib lolos handshake MT5, <code>ATLAS_ENABLE_MT5_ORDERS=true</code>, spread/risk guard, dan semua safeguard lain. Stop atau Emergency Stop mencabut izin session dan menghentikan order baru.</div>
   </div>
 
   <section class="panel rounded-3xl p-6">
@@ -44,7 +45,7 @@
       <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4">
         <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Symbol / env</div>
         <div class="mt-2 text-lg font-semibold text-white">{{ runtime_summary.symbol }}</div>
-        <div class="mt-2 text-sm text-slate-400">{{ runtime_summary.environment }} · Bot {{ runtime_summary.bot_status }}</div>
+        <div class="mt-2 text-sm text-slate-400">{{ runtime_summary.environment }} selected · MT5 hint {{ runtime_summary.account_environment_detected }} · Bot {{ runtime_summary.bot_status }}</div>
       </div>
       <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4">
         <div class="text-xs uppercase tracking-[0.2em] text-slate-500">Volume mode</div>
@@ -151,7 +152,7 @@
   </section>
 
   <div class="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
-    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Bot Status</div><div class="mt-3 text-2xl font-semibold text-white">{{ bot_status }}</div><div class="mt-2 text-xs text-slate-500">{% if bot_status == 'RUNNING' %}Auto-trading demo aktif; loop scan/trailing sedang berjalan{% elif bot_status == 'ARMED' %}Auto-trading demo sudah diminta; menunggu handshake MT5 lalu loop aktif{% else %}Semua loop dan auto-trading berhenti sampai Start Auto-Trading Demo diklik{% endif %}</div></div>
+    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Bot Status</div><div class="mt-3 text-2xl font-semibold text-white">{{ bot_status }}</div><div class="mt-2 text-xs text-slate-500">{% if bot_status == 'RUNNING' %}Session {{ runtime_summary.environment }} aktif; loop scan/trailing sedang berjalan{% elif bot_status == 'ARMED' %}Start Bot sudah diminta; menunggu handshake MT5 lalu loop aktif{% else %}Semua loop dan auto-trading berhenti sampai Start Bot diklik{% endif %}</div></div>
     <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">MT5 Status</div><div class="mt-3 text-2xl font-semibold text-white">{{ mt5_status }}</div><div class="mt-2 text-xs text-slate-500">{{ mt5.module_status }}</div></div>
     <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Readiness</div><div class="mt-3 text-2xl font-semibold text-emerald-300">{{ bot_readiness_score }}%</div><div class="mt-2 text-xs text-slate-500">{{ readiness_label }}</div></div>
     <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Spread</div><div class="mt-3 text-2xl font-semibold text-white">{{ spread }}</div><div class="mt-2 text-xs text-slate-500">Guard {{ risk_profile.spread_guard_pts }} pts</div></div>
@@ -159,7 +160,7 @@
     <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Drawdown</div><div class="mt-3 text-2xl font-semibold text-white">{{ drawdown }}</div><div class="mt-2 text-xs text-slate-500">Cap {{ risk_profile.max_daily_loss_pct }}%</div></div>
     <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Open Positions</div><div class="mt-3 text-2xl font-semibold text-white">{{ open_positions }}</div><div class="mt-2 text-xs text-slate-500">Max {{ risk_profile.max_open_positions }}</div></div>
     <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Environment</div><div class="mt-3 text-2xl font-semibold text-white">{{ environment }}</div><div class="mt-2 text-xs text-slate-500">{{ execution_model }}</div></div>
-    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Auto-Trading Demo</div><div class="mt-3 text-2xl font-semibold text-white">{{ auto_trading.status }}</div><div class="mt-2 text-xs text-slate-500">{{ auto_trading.last_decision }}</div></div>
+    <div class="metric-card panel rounded-3xl p-5"><div class="text-sm text-slate-400">Auto-Trading Session</div><div class="mt-3 text-2xl font-semibold text-white">{{ auto_trading.status }}</div><div class="mt-2 text-xs text-slate-500">{{ auto_trading.last_decision }}</div></div>
   </div>
 
 

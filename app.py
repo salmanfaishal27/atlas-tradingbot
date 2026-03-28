@@ -529,6 +529,20 @@ def normalize_trade_mode(value: Any) -> str:
     return trade_modes.get(value, str(value))
 
 
+def infer_account_environment(*, login: Any = None, server: Any = None, company: Any = None) -> str:
+    haystack = " ".join(str(item or "") for item in (login, server, company)).lower()
+    if not haystack.strip():
+        return "UNKNOWN"
+    if any(token in haystack for token in ("demo", "practice", "trial", "test")):
+        return "DEMO"
+    if any(token in haystack for token in ("real", "live", "ecn", "pro", "raw")):
+        return "REAL"
+    return "UNKNOWN"
+
+
+
+
+
 class MT5Bridge:
     def __init__(self) -> None:
         self.last_snapshot: dict[str, Any] | None = None
@@ -969,7 +983,9 @@ DEFAULT_STATE: dict[str, Any] = {
     "bot_mode": "MANUAL_SAFE",
     "auto_trading": {
         "enabled": False,
-        "demo_only": True,
+        "session_authorized": False,
+        "authorized_environment": None,
+        "demo_only": False,
         "require_mt5_orders_enabled": True,
         "allowed": AUTO_TRADE_ALLOWED,
         "status": "disabled",
@@ -983,6 +999,7 @@ DEFAULT_STATE: dict[str, Any] = {
     },
     "operator_controls": {
         "volume_lot": 0.01,
+        "selected_environment": "DEMO",
         "strategy_mode": "stack",
         "strategy_code": "BREAKOUT_RETEST_ADX",
         "indicator_mode": "strategy_default",
@@ -1049,6 +1066,7 @@ DEFAULT_STATE: dict[str, Any] = {
         "account": {
             "login": "Unknown",
             "server": "Unknown",
+            "environment_hint": "UNKNOWN",
             "balance": None,
             "equity": None,
             "margin_free": None,
@@ -1103,7 +1121,7 @@ DEFAULT_STATE: dict[str, Any] = {
         "path_ready": False,
         "handshake_verified": False,
         "order_execution_enabled": ORDER_EXECUTION_ENABLED,
-        "order_execution_guard": "Enable ATLAS_ENABLE_MT5_ORDERS=true only after demo verification.",
+        "order_execution_guard": "Enable ATLAS_ENABLE_MT5_ORDERS=true only after verification. REAL mode still requires explicit REAL selection + Start Bot session authorization.",
         "bridge_message": "Belum ada koneksi MT5 yang diverifikasi dari backend lokal.",
         "last_error": None,
         "last_runtime_sync": None,
@@ -1441,6 +1459,7 @@ class RiskProfileUpdate(BaseModel):
 
 class OperatorConfigUpdate(BaseModel):
     volume_lot: float = Field(ge=0.01, le=100)
+    selected_environment: str = Field(default="DEMO", pattern='^(?i)(DEMO|REAL)$')
     strategy_mode: str = Field(pattern='^(stack|single)$')
     strategy_code: str
     indicator_mode: str = Field(pattern='^(strategy_default|single_indicator_review)$')
@@ -1749,9 +1768,11 @@ class StateStore:
             symbol_info = snapshot["symbol"] or {}
             tick = snapshot["tick"] or {}
             terminal_info = snapshot["terminal_info"] or {}
+            account_environment = infer_account_environment(login=account.get("login"), server=account.get("server"), company=terminal_info.get("company"))
             mt5_state["account"] = {
                 "login": account.get("login", "Unknown"),
                 "server": account.get("server", "Unknown"),
+                "environment_hint": account_environment,
                 "balance": stringify(account.get("balance")),
                 "equity": stringify(account.get("equity")),
                 "leverage": account.get("leverage", "Unknown"),
@@ -1828,6 +1849,11 @@ class StateStore:
                 f"Connected ke {account.get('server', 'Unknown')} · login {account.get('login', 'Unknown')} · {len(state['positions'])} open {state['symbol']} position(s)."
             )
         else:
+            state["account_environment_detected"] = infer_account_environment(
+                login=mt5_state.get("account", {}).get("login"),
+                server=mt5_state.get("account", {}).get("server"),
+                company=mt5_state.get("terminal", {}).get("company"),
+            )
             mt5_state["terminal"]["connected"] = False
             mt5_state["positions_synced"] = 0
             mt5_state["orders_synced"] = 0
@@ -2141,8 +2167,6 @@ class StateStore:
             raise HTTPException(status_code=409, detail=f"Strategy {requested_strategy} is disabled.")
         if not mt5_state.get("handshake_verified"):
             raise HTTPException(status_code=409, detail="MT5 handshake belum verified.")
-        if state.get("environment") != "DEMO":
-            raise HTTPException(status_code=409, detail="Supervised auto execution hanya diizinkan untuk environment DEMO.")
         max_open_positions = int(state.get("risk_profile", {}).get("max_open_positions", 1) or 1)
         if int(state.get("open_positions") or 0) >= max_open_positions:
             raise HTTPException(status_code=409, detail=f"Open positions sudah mencapai limit {max_open_positions}.")
@@ -2225,6 +2249,7 @@ class StateStore:
             "plan_source": plan_source,
             "guards": {
                 "environment": state.get("environment"),
+                "session_authorized": (state.get("auto_trading") or {}).get("session_authorized", False),
                 "max_open_positions": max_open_positions,
                 "allow_scalping": state.get("risk_profile", {}).get("allow_scalping", True),
                 "bot_status": state.get("bot_status"),
@@ -2242,7 +2267,7 @@ class StateStore:
                 "ok": plan["preview"]["ok"],
                 "status": "preview",
                 "plan": plan,
-                "message": "Preview only. Set confirm=true and mode=execute untuk kirim order demo.",
+                "message": "Preview only. Set confirm=true and mode=execute untuk kirim order guarded sesuai environment runtime aktif.",
             }
         if not ORDER_EXECUTION_ENABLED:
             return {
@@ -2837,31 +2862,34 @@ class StateStore:
     def _refresh_auto_trading(self, state: dict[str, Any]) -> None:
         auto = state.setdefault('auto_trading', {})
         auto.setdefault('enabled', False)
+        auto.setdefault('session_authorized', False)
         auto['allowed'] = AUTO_TRADE_ALLOWED
-        auto['demo_only'] = True
+        auto['demo_only'] = False
         auto['require_mt5_orders_enabled'] = True
         auto['cooldown_seconds'] = float(auto.get('cooldown_seconds') or AUTO_TRADE_COOLDOWN_SECONDS)
         auto['min_confidence'] = float(auto.get('min_confidence') or AUTO_TRADE_MIN_CONFIDENCE)
         controls = state.setdefault('operator_controls', {})
+        active_environment = str(state.get('environment') or controls.get('selected_environment') or 'DEMO').upper()
+        auto['authorized_environment'] = active_environment if auto.get('session_authorized') else None
         auto['default_volume'] = safe_float(controls.get('volume_lot'), safe_float(auto.get('default_volume'), 0.01))
         auto['status'] = 'disabled'
 
         if not auto.get('enabled'):
-            auto['last_decision'] = 'Auto-trading demo OFF. Klik Start Auto-Trading Demo untuk mengaktifkan loop scan/trailing dan mode auto ini sekaligus.'
+            auto['last_decision'] = f"Auto-trading {active_environment} OFF. Klik Start Bot untuk mengaktifkan session trading runtime ini."
             return
         if not AUTO_TRADE_ALLOWED:
             auto['status'] = 'blocked'
             auto['enabled'] = False
+            auto['session_authorized'] = False
             auto['last_decision'] = 'Auto-trading diblok environment flag.'
             return
-        if state.get('environment') != 'DEMO':
-            auto['status'] = 'blocked'
-            auto['enabled'] = False
-            auto['last_decision'] = 'Auto-trading hanya boleh untuk environment DEMO.'
+        if active_environment == 'REAL' and not auto.get('session_authorized'):
+            auto['status'] = 'authorization_required'
+            auto['last_decision'] = 'REAL mode dipilih tapi belum ada otorisasi session dari Start Bot.'
             return
         if str(state.get('bot_status') or '').upper() != 'RUNNING':
             auto['status'] = 'waiting_start'
-            auto['last_decision'] = 'Menunggu Start Auto-Trading Demo. Stop mematikan scan, trailing, dan auto-trading demo.'
+            auto['last_decision'] = f"Menunggu Start Bot {active_environment}. Stop/Emergency Stop mematikan scan, trailing, dan auto-trading sampai Start ditekan lagi."
             return
         if controls.get('execution_blocked'):
             auto['status'] = 'guarded'
@@ -2911,7 +2939,7 @@ class StateStore:
         auto['last_signal_id'] = signal_id
         signal['approval_status'] = 'approved'
         signal['approved_at'] = iso_now()
-        signal['approved_note'] = 'Auto-approved for demo auto-trading.'
+        signal['approved_note'] = f'Auto-approved by active {active_environment} Start Bot session.'
         signal['confirm_status'] = 'executing'
         signal['updated_at'] = iso_now()
         self._append_signal_event(engine, signal, 'approved', signal['approved_note'])
@@ -2942,10 +2970,10 @@ class StateStore:
             signal['executed_at'] = iso_now()
             signal['execution'] = result
             signal['updated_at'] = iso_now()
-            self._append_signal_event(engine, signal, 'executed', 'Demo auto-trading mengirim order ke broker.')
+            self._append_signal_event(engine, signal, 'executed', f'{active_environment} auto-trading session mengirim order ke broker.')
             auto['status'] = 'executed'
             auto['last_execution_at'] = iso_now()
-            auto['last_decision'] = f"Auto-trading mengirim {signal['strategy_code']} {signal['direction']} {plan['volume']:.2f} lot ke akun demo."
+            auto['last_decision'] = f"Auto-trading {active_environment} mengirim {signal['strategy_code']} {signal['direction']} {plan['volume']:.2f} lot sesuai session authorization aktif."
             self.bridge.last_snapshot = None
             self.add_log(auto['last_decision'])
         except HTTPException as exc:
@@ -3278,14 +3306,18 @@ class StateStore:
         primary_profile = self._strategy_runtime_profile(primary_strategy) if primary_strategy else None
         mt5_state = state.get("mt5", {})
         controls = state.get('operator_controls', {}) or {}
+        selected_environment = str(controls.get('selected_environment') or state.get('environment') or 'DEMO').upper()
+        state['environment'] = selected_environment
+        detected_environment = str(state.get('account_environment_detected') or mt5_state.get('account', {}).get('environment_hint') or 'UNKNOWN').upper()
         requested_volume = safe_float(controls.get('volume_lot'), 0.01)
         volume_guidance = build_volume_guidance(state=state, strategy=primary_strategy, signal=None, requested_volume=requested_volume)
         runtime_strategies = [self._strategy_runtime_profile(item) for item in strategies]
+        session_authorized = bool((state.get('auto_trading') or {}).get('session_authorized'))
         guard_items = [
             {
-                "label": "Environment locked",
-                "status": "PASS" if str(state.get("environment") or "").upper() == "DEMO" else "BLOCKED",
-                "detail": "Real account execution diblok default. Start bot hanya di DEMO.",
+                "label": "Environment selection",
+                "status": "PASS" if selected_environment in {'DEMO', 'REAL'} else "BLOCKED",
+                "detail": f"Operator memilih mode {selected_environment}. REAL harus dipilih eksplisit sebelum Start Bot.",
             },
             {
                 "label": "MT5 handshake",
@@ -3308,9 +3340,14 @@ class StateStore:
                 "detail": f"Open positions {state.get('open_positions', 0)} / max {(state.get('risk_profile') or {}).get('max_open_positions', 1)}.",
             },
             {
-                "label": "REAL account guard",
-                "status": "PASS" if str(state.get("environment") or "").upper() == "DEMO" else "BLOCKED",
-                "detail": "Atlas real-blocked-by-default. Semua operator control tetap demo-first.",
+                "label": "REAL session authorization",
+                "status": "PASS" if selected_environment == 'DEMO' or session_authorized else "BLOCKED",
+                "detail": "REAL auto-trading hanya aktif setelah operator pilih REAL lalu menekan Start Bot sebagai otorisasi session. Tidak ada approval per order.",
+            },
+            {
+                "label": "Account environment hint",
+                "status": "PASS" if detected_environment in {'DEMO', 'REAL', 'UNKNOWN'} else "WAIT",
+                "detail": f"Hint dari login/server MT5: {detected_environment}. Jika broker tidak menandai jelas, UI akan bilang UNKNOWN dan tetap pakai mode pilihan operator sebagai source of truth runtime.",
             },
             {
                 "label": "Operator config guard",
@@ -3321,8 +3358,15 @@ class StateStore:
         state["runtime_summary"] = {
             "generated_at": iso_now(),
             "read_only": False,
-            "read_only_reason": "Operator config sekarang bisa diatur lewat panel guarded. Source of truth tetap disimpan backend dan ditampilkan lagi di runtime summary ini.",
-            "environment": str(state.get("environment") or "UNKNOWN").upper(),
+            "read_only_reason": "Operator config sekarang bisa diatur lewat panel guarded. Summary ini menampilkan source of truth runtime, termasuk mode DEMO/REAL dan status otorisasi session Start Bot.",
+            "environment": selected_environment,
+            "account_environment_detected": detected_environment,
+            "session_authorization": {
+                "required": selected_environment == 'REAL',
+                "active": session_authorized,
+                "scope": selected_environment if session_authorized else None,
+                "model": 'session_start_level',
+            },
             "symbol": state.get("symbol") or mt5_state.get("symbol_profile", {}).get("requested_symbol") or "XAUUSD",
             "bot_status": state.get("bot_status"),
             "auto_trading_status": (state.get("auto_trading") or {}).get("status"),
@@ -3334,6 +3378,7 @@ class StateStore:
             "execution_order": [item.get("code") for item in runtime_strategies],
             "operator_controls": {
                 "volume_lot": requested_volume,
+                "selected_environment": selected_environment,
                 "strategy_mode": controls.get('strategy_mode'),
                 "strategy_code": controls.get('strategy_code'),
                 "indicator_mode": controls.get('indicator_mode'),
@@ -3572,7 +3617,9 @@ def update_operator_config(payload: OperatorConfigUpdate):
     controls = store.state.setdefault('operator_controls', {})
     controls.update(payload.model_dump())
     store.state.setdefault('auto_trading', {})['default_volume'] = payload.volume_lot
-    store.add_log(f"Operator config updated: {payload.strategy_mode}/{payload.strategy_code} ? {payload.indicator_mode} ? {payload.volume_lot:.2f} lot.")
+    controls['selected_environment'] = payload.selected_environment.upper()
+    store.state['environment'] = controls['selected_environment']
+    store.add_log(f"Operator config updated: env {controls['selected_environment']} · {payload.strategy_mode}/{payload.strategy_code} · {payload.indicator_mode} · {payload.volume_lot:.2f} lot.")
     return {"ok": True, "message": "Operator config saved.", "state": store.commit()}
 
 
@@ -3729,41 +3776,46 @@ def run_action(payload: ActionPayload):
 
     if action == "start_bot":
         state = store.get()
-        if state.get('environment') != 'DEMO':
-            raise HTTPException(status_code=409, detail='Start Auto-Trading Demo hanya bisa dipakai di environment DEMO.')
         auto = store.state.setdefault('auto_trading', {})
         controls = store.state.setdefault('operator_controls', {})
+        environment = str(controls.get('selected_environment') or state.get('environment') or 'DEMO').upper()
+        store.state['environment'] = environment
         if controls.get('execution_blocked'):
             raise HTTPException(status_code=409, detail=controls.get('execution_block_reason') or 'Operator config sedang memblok Start untuk execution live.')
         if not auto.get('allowed', AUTO_TRADE_ALLOWED):
-            raise HTTPException(status_code=409, detail='Auto-trading demo diblok oleh environment flag.')
+            raise HTTPException(status_code=409, detail='Auto-trading diblok oleh environment flag.')
         auto['enabled'] = True
+        auto['session_authorized'] = True
+        auto['authorized_environment'] = environment
         auto['status'] = 'armed'
-        auto['last_decision'] = 'Operator menekan Start Auto-Trading Demo. Menunggu RUNNING + MT5 valid + safeguard lolos sebelum order demo boleh terkirim.'
+        auto['last_decision'] = f'Operator menekan Start Bot untuk mode {environment}. Setelah bot RUNNING, trading otomatis boleh berjalan tanpa approval per order selama safeguard tetap lolos.'
         store.state.setdefault('signal_engine', {})['force_scan'] = True
         if not state["mt5"]["handshake_verified"]:
             store.state["bot_status"] = "ARMED"
-            message = "Atlas ARMED untuk auto-trading demo. Begitu handshake MT5 valid, loop scan/trailing jalan dan auto-trading demo tetap tunduk pada safeguard."
+            message = f"Atlas ARMED untuk {environment}. Begitu handshake MT5 valid, loop scan/trailing jalan dan session authorization Start Bot menjadi izin operasional aktif."
         else:
             store.state["bot_status"] = "RUNNING"
-            message = "Atlas RUNNING untuk auto-trading demo. Scan signal, trailing, dan auto-trading demo sekarang aktif sampai klik Stop Auto-Trading Demo."
+            message = f"Atlas RUNNING untuk {environment}. Scan signal, trailing, dan auto-trading sekarang aktif sampai klik Stop Bot atau Emergency Stop."
     elif action in {"pause_bot", "stop_bot"}:
         store.state["bot_status"] = "STOPPED"
         store.state.setdefault('signal_engine', {})['force_scan'] = False
         auto = store.state.setdefault('auto_trading', {})
         auto['enabled'] = False
+        auto['session_authorized'] = False
+        auto['authorized_environment'] = None
         auto['status'] = 'stopped'
-        auto['last_decision'] = 'Stop Auto-Trading Demo ditekan operator. Scan, trailing, dan auto-trading demo berhenti penuh.'
-        message = "Atlas STOPPED. Auto-trading demo, scan signal, dan trailing berhenti sampai Start Auto-Trading Demo diklik lagi."
+        auto['last_decision'] = 'Stop Bot ditekan operator. Scan, trailing, dan izin auto-trading session dihentikan penuh.'
+        message = "Atlas STOPPED. Auto-trading, scan signal, dan trailing berhenti sampai Start Bot diklik lagi."
     elif action == "toggle_auto_trading":
         auto = store.state.setdefault('auto_trading', {})
         next_enabled = not bool(auto.get('enabled'))
-        if next_enabled and store.state.get('environment') != 'DEMO':
-            raise HTTPException(status_code=409, detail='Auto-trading hanya bisa diaktifkan di environment DEMO.')
+        environment = str(store.state.get('environment') or 'DEMO').upper()
         auto['enabled'] = next_enabled
+        auto['session_authorized'] = next_enabled
+        auto['authorized_environment'] = environment if next_enabled else None
         auto['status'] = 'armed' if next_enabled else 'disabled'
-        auto['last_decision'] = 'Auto-trading demo diaktifkan. Start Auto-Trading Demo akan menjalankan loop dan order tetap hanya boleh saat MT5 valid + safeguard lolos.' if next_enabled else 'Auto-trading demo dimatikan operator.'
-        message = 'Auto-trading demo ON.' if next_enabled else 'Auto-trading demo OFF.'
+        auto['last_decision'] = f'Auto-trading {environment} diaktifkan. Start Bot akan menjalankan loop dan session authorization level-start.' if next_enabled else 'Auto-trading dimatikan operator.'
+        message = f'Auto-trading {environment} ON.' if next_enabled else 'Auto-trading OFF.'
     elif action == "refresh_snapshot":
         store.bridge.last_snapshot = None
         store.state.setdefault('signal_engine', {})['force_scan'] = True
@@ -3775,9 +3827,11 @@ def run_action(payload: ActionPayload):
         store.state.setdefault('signal_engine', {})['queue'] = []
         auto = store.state.setdefault('auto_trading', {})
         auto['enabled'] = False
+        auto['session_authorized'] = False
+        auto['authorized_environment'] = None
         auto['status'] = 'stopped'
-        auto['last_decision'] = 'Emergency stop ditekan operator. Semua loop auto dihentikan dan queue dibersihkan.'
-        message = "Emergency stop executed. Queue signal dibersihkan, auto-trading dimatikan, trailing tidak akan lanjut tanpa Start baru."
+        auto['last_decision'] = 'Emergency Stop ditekan operator. Semua loop auto dihentikan, queue dibersihkan, dan izin trading session dicabut.'
+        message = "Emergency stop executed. Queue signal dibersihkan, auto-trading dimatikan, dan tidak ada order baru sampai Start Bot baru diberikan."
     elif action == "sync_positions":
         store.bridge.last_snapshot = None
         state = store.commit()

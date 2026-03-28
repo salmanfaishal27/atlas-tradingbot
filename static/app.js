@@ -132,7 +132,8 @@ function renderRuntimeSummary(summary) {
         <div class="mt-3 grid gap-3 md:grid-cols-2">
           <div><strong>Primary strategy:</strong> ${summary?.strategy_name || '—'} ${summary?.strategy_code ? `(${summary.strategy_code})` : ''}</div>
           <div><strong>Symbol / timeframe:</strong> ${summary?.symbol || '—'} · ${summary?.timeframe || '—'}</div>
-          <div><strong>Environment:</strong> ${summary?.environment || '—'} · Bot ${summary?.bot_status || '—'}</div>
+          <div><strong>Environment:</strong> ${summary?.environment || '—'} · MT5 hint ${summary?.account_environment_detected || 'UNKNOWN'} · Bot ${summary?.bot_status || '—'}</div>
+          <div><strong>Session authorization:</strong> ${summary?.session_authorization?.active ? `ACTIVE (${summary?.session_authorization?.scope || summary?.environment || '—'})` : 'Not active'}</div>
           <div><strong>Volume:</strong> ${formatLot(volume.effective_lot, '0.00')} lot · ${summary?.volume?.mode || '—'}</div>
         </div>
         <div class="mt-3 text-slate-400">${summary?.read_only_reason || ''}</div>
@@ -275,7 +276,7 @@ async function confirmStartBot(button) {
     content: `
       <form id="start-bot-form" class="space-y-4">
         ${renderRuntimeSummary(summary)}
-        <div class="rounded-2xl border border-dashed border-white/10 bg-slate-950/30 p-3 text-xs leading-5 text-slate-400">Tidak ada field manual di sini. Start Bot akan memakai config backend yang sama seperti summary di atas, jadi operator bisa lihat config efektif tanpa mengubah source of truth.</div>
+        <div class="rounded-2xl border border-dashed border-white/10 bg-slate-950/30 p-3 text-xs leading-5 text-slate-400">Tidak ada field manual di sini. Start Bot akan memakai config backend yang sama seperti summary di atas. Kalau environment = REAL, tombol ini adalah otorisasi session-level bahwa REAL auto-trading boleh berjalan tanpa approval per order sampai Stop/Emergency Stop ditekan.</div>
         <div class="flex justify-end gap-3 pt-2">
           <button type="button" data-close-modal class="rounded-2xl border border-white/10 px-4 py-2 text-sm text-slate-300">Cancel</button>
           <button type="submit" class="rounded-2xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-white">Confirm Start Bot</button>
@@ -469,8 +470,9 @@ async function openOperatorConfigEditor() {
     title: 'Volume / strategy / indicator mode',
     content: `
       <form id="operator-config-form" class="space-y-4">
-        <div class="rounded-2xl border border-white/10 bg-slate-950/50 p-4 text-sm text-slate-400">Panel ini jadi path resmi operator untuk ubah volume, pilih strategy stack, atau masuk single-indicator review mode. Semua perubahan disimpan di backend dan langsung muncul di runtime summary.</div>
+        <div class="rounded-2xl border border-white/10 bg-slate-950/50 p-4 text-sm text-slate-400">Panel ini jadi path resmi operator untuk pilih environment DEMO/REAL, ubah volume, pilih strategy stack, atau masuk single-indicator review mode. Semua perubahan disimpan di backend dan langsung muncul di runtime summary.</div>
         <div class="grid gap-4 md:grid-cols-2">
+          <label class="field"><span>Environment</span><select name="selected_environment"><option value="DEMO" ${summary.selected_environment === 'REAL' ? '' : 'selected'}>DEMO</option><option value="REAL" ${summary.selected_environment === 'REAL' ? 'selected' : ''}>REAL</option></select><small class="mt-2 block text-xs text-slate-500">REAL harus dipilih eksplisit. Start Bot nanti menjadi otorisasi session-level untuk REAL auto-trading.</small></label>
           <label class="field"><span>Volume (lot)</span><input name="volume_lot" type="number" min="0.01" max="100" step="0.01" value="${formatLot(summary.volume_lot, '0.01')}" required /></label>
           <label class="field"><span>Strategy mode</span><select name="strategy_mode"><option value="stack" ${summary.strategy_mode === 'stack' ? 'selected' : ''}>Use enabled stack</option><option value="single" ${summary.strategy_mode === 'single' ? 'selected' : ''}>Single strategy only</option></select></label>
           <label class="field"><span>Strategy</span><select name="strategy_code">${strategies.map((item) => `<option value="${item.code}" ${summary.strategy_code === item.code ? 'selected' : ''}>${item.code} ? ${item.name}</option>`).join('')}</select></label>
