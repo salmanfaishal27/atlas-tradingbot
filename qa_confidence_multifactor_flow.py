@@ -52,7 +52,7 @@ try:
         factors=[
             store._confidence_factor(key='session_quality', label='Session quality', score=1.0, weight=15, passed=True, detail='London allowed', blocking=True),
             store._confidence_factor(key='spread_quality', label='Spread quality', score=0.92, weight=15, passed=True, detail='9 pts vs 25 pts guard', blocking=True),
-            store._confidence_factor(key='rr_quality', label='RR floor', score=1.0, weight=15, passed=True, detail='RR above floor'),
+            store._confidence_factor(key='rr_quality', label='RR floor', score=1.0, weight=15, passed=True, detail='RR 2.29 vs hard floor 1.90', blocking=True),
             store._confidence_factor(key='adx_expansion', label='ADX expansion', score=0.88, weight=20, passed=True, detail='ADX rising'),
             store._confidence_factor(key='break_close_strength', label='Break close strength', score=0.8, weight=18, passed=True, detail='Close extends cleanly'),
             store._confidence_factor(key='retest_hold', label='Retest hold', score=0.84, weight=17, passed=True, detail='Retest still holding'),
@@ -72,7 +72,7 @@ try:
         factors=[
             store._confidence_factor(key='session_quality', label='Session quality', score=1.0, weight=15, passed=True, detail='London allowed', blocking=True),
             store._confidence_factor(key='spread_quality', label='Spread quality', score=0.4, weight=18, passed=False, detail='Spread only marginal', blocking=True),
-            store._confidence_factor(key='rr_quality', label='RR floor', score=0.52, weight=12, passed=True, detail='RR barely acceptable'),
+            store._confidence_factor(key='rr_quality', label='RR floor', score=0.52, weight=12, passed=False, detail='RR 1.36 vs hard floor 1.60', blocking=True),
             store._confidence_factor(key='reclaim_quality', label='Reclaim quality', score=0.25, weight=18, passed=False, detail='Reclaim weak'),
             store._confidence_factor(key='micro_shift', label='Micro structure shift', score=0.18, weight=15, passed=False, detail='Shift kecil'),
             store._confidence_factor(key='vwap_reclaim', label='VWAP alignment', score=0.2, weight=10, passed=False, detail='VWAP jauh'),

@@ -2290,7 +2290,9 @@ class StateStore:
         baseline_stop_points = 90.0 if style == "SCALPING" else 180.0
         stop_points = max(baseline_stop_points, spread_points * 4.0)
         stop_distance = stop_points * point
-        rr_target = max(1.2 if style == "SCALPING" else 1.8, parse_rr_value(strategy.get("rr"), 1.6 if style == "SCALPING" else 2.0) * 0.6)
+        confidence_profile = self._strategy_confidence_profile(requested_strategy)
+        rr_floor = float(confidence_profile.get('rr_floor') or 0.0)
+        rr_target = max(rr_floor, 1.2 if style == "SCALPING" else 1.8, parse_rr_value(strategy.get("rr"), 1.6 if style == "SCALPING" else 2.0) * 0.6)
         uses_signal_levels = bool(signal and signal.get('entry') and signal.get('sl') and signal.get('tp') and signal.get('direction') == requested_side)
         if uses_signal_levels:
             entry_price = float(signal['entry'])
@@ -2304,6 +2306,11 @@ class StateStore:
         else:
             sl = round_to_digits(entry_price + stop_distance, digits)
             tp = round_to_digits(entry_price - (stop_distance * rr_target), digits)
+
+        rr_metrics = self._rr_metrics(entry=entry_price, sl=sl, tp=tp, digits=digits)
+        plan_rr = rr_metrics['rr_raw']
+        if plan_rr is not None and plan_rr < rr_floor:
+            raise HTTPException(status_code=409, detail=f"RR {plan_rr:.2f} di bawah hard floor {rr_floor:.2f} untuk {requested_strategy}. Plan diblok demi no-trade bias.")
 
         execution_comment = (comment or f"Src {requested_strategy}")[:31]
         preview = self.bridge.validate_order_request(
@@ -2336,6 +2343,10 @@ class StateStore:
             "spread_guard_points": round(spread_guard, 2),
             "stop_points": round(stop_points, 2),
             "rr_target": round(rr_target, 2),
+            "rr_floor": round(rr_floor, 2),
+            "rr": rr_metrics['rr'],
+            "risk_distance": rr_metrics['risk'],
+            "reward_distance": rr_metrics['reward'],
             "sl": sl,
             "tp": tp,
             "comment": execution_comment,
@@ -2350,6 +2361,8 @@ class StateStore:
                 "bot_status": state.get("bot_status"),
                 "handshake_verified": mt5_state.get("handshake_verified"),
                 "session_context": session_context,
+                "rr_floor": round(rr_floor, 2),
+                "rr": rr_metrics['rr'],
             },
             "source_strategy_code": requested_strategy,
             "execution_policy": policy_check,
@@ -2627,12 +2640,23 @@ class StateStore:
 
     def _strategy_confidence_profile(self, strategy_code: str) -> dict[str, Any]:
         profiles = {
-            'BREAKOUT_RETEST_ADX': {'min_score': 62, 'rr_floor': 1.8, 'min_passes': 4},
-            'VWAP_PULLBACK_TREND': {'min_score': 64, 'rr_floor': 1.8, 'min_passes': 4},
-            'LIQUIDITY_SWEEP_SCALP': {'min_score': 68, 'rr_floor': 1.5, 'min_passes': 5},
-            'RANGE_FADE_VWAP': {'min_score': 66, 'rr_floor': 1.35, 'min_passes': 4},
+            'BREAKOUT_RETEST_ADX': {'min_score': 62, 'rr_floor': 1.9, 'min_passes': 4},
+            'VWAP_PULLBACK_TREND': {'min_score': 64, 'rr_floor': 1.9, 'min_passes': 4},
+            'LIQUIDITY_SWEEP_SCALP': {'min_score': 68, 'rr_floor': 1.6, 'min_passes': 5},
+            'RANGE_FADE_VWAP': {'min_score': 66, 'rr_floor': 1.4, 'min_passes': 4},
         }
-        return deepcopy(profiles.get(str(strategy_code or '').upper(), {'min_score': 65, 'rr_floor': 1.6, 'min_passes': 4}))
+        return deepcopy(profiles.get(str(strategy_code or '').upper(), {'min_score': 65, 'rr_floor': 1.7, 'min_passes': 4}))
+
+    def _rr_metrics(self, *, entry: float | None, sl: float | None, tp: float | None, digits: int = 2) -> dict[str, Any]:
+        risk = abs(entry - sl) if entry is not None and sl is not None else None
+        reward = abs(tp - entry) if entry is not None and tp is not None else None
+        rr = (reward / risk) if risk and reward else None
+        return {
+            'risk': round(risk, digits) if risk is not None else None,
+            'reward': round(reward, digits) if reward is not None else None,
+            'rr': round(rr, 2) if rr is not None else None,
+            'rr_raw': rr,
+        }
 
     def _confidence_factor(self, *, key: str, label: str, score: float, weight: float, passed: bool, detail: str, blocking: bool = False) -> dict[str, Any]:
         normalized = max(0.0, min(float(score), 1.0))
@@ -2659,13 +2683,12 @@ class StateStore:
         blocking_factors = [item['key'] for item in factor_list if item.get('blocking') and not item.get('passed')]
         reasons = [f"{item['label']}: {item['detail']}" for item in factor_list if item.get('passed')]
         warnings = [f"{item['label']}: {item['detail']}" for item in factor_list if not item.get('passed')]
-        risk = abs(entry - sl) if entry is not None and sl is not None else None
-        reward = abs(tp - entry) if entry is not None and tp is not None else None
-        rr = (reward / risk) if risk and reward else None
+        rr_metrics = self._rr_metrics(entry=entry, sl=sl, tp=tp)
+        rr = rr_metrics['rr_raw']
         rr_floor = float(profile.get('rr_floor') or 0.0)
         if rr is not None and rr < rr_floor:
             blocking_factors.append('rr_floor')
-            warnings.insert(0, f"RR floor: RR {rr:.2f} di bawah floor {rr_floor:.2f}.")
+            warnings.insert(0, f"RR floor: RR {rr:.2f} di bawah floor keras {rr_floor:.2f}.")
         return {
             'score': confidence_pct,
             'ratio': confidence_ratio,
@@ -2677,7 +2700,9 @@ class StateStore:
             'passes_threshold': passed_count >= int(profile.get('min_passes') or 0),
             'rr_floor': round(rr_floor, 2),
             'rr_ok': rr is None or rr >= rr_floor,
-            'rr': round(rr, 2) if rr is not None else None,
+            'rr': rr_metrics['rr'],
+            'risk_distance': rr_metrics['risk'],
+            'reward_distance': rr_metrics['reward'],
             'blocking_factors': blocking_factors,
             'factors': factor_list,
             'reasons': reasons,
@@ -2731,9 +2756,8 @@ class StateStore:
         )
 
     def _build_signal(self, *, strategy_code: str, status: str, reason: str, direction: str | None = None, entry: float | None = None, sl: float | None = None, tp: float | None = None, confidence: float = 0.0, guard_issues: list[str] | None = None, context: dict[str, Any] | None = None, digits: int = 2) -> dict[str, Any]:
-        risk = abs(entry - sl) if entry is not None and sl is not None else None
-        reward = abs(tp - entry) if entry is not None and tp is not None else None
-        rr = round(reward / risk, 2) if risk and reward else None
+        rr_metrics = self._rr_metrics(entry=entry, sl=sl, tp=tp, digits=digits)
+        rr = rr_metrics['rr']
         strategy_slot = f"{strategy_code}:{direction or 'WAIT'}"
         occurrence_key = self._signal_occurrence_key(
             strategy_code=strategy_code,
@@ -2882,10 +2906,12 @@ class StateStore:
         break_distance = abs(last_close - break_level) / max(atr_last, point)
         retest_depth = abs((break_level - last_low) if bullish else (last_high - break_level)) / max(atr_last, point)
         adx_expansion = max(min((current_adx - 18.0) / 12.0, 1.0), 0.0)
+        rr_value = (((tp - entry) if bullish else (entry - tp)) / max(abs(entry - sl), point))
+        rr_floor = float(self._strategy_confidence_profile('BREAKOUT_RETEST_ADX').get('rr_floor') or 0.0)
         factors = [
             self._confidence_factor(key='session_quality', label='Session quality', score=1.0 if session_context.get('allowed', True) else 0.0, weight=15, passed=session_context.get('allowed', True), detail=f"{session_context.get('label')} {'allowed' if session_context.get('allowed', True) else 'blocked'}", blocking=True),
             self._confidence_factor(key='spread_quality', label='Spread quality', score=max(min(1.0 - (spread_points / max(spread_guard, 1.0)), 1.0), 0.0), weight=15, passed=spread_points <= spread_guard, detail=f"{spread_points:.1f} pts vs guard {spread_guard:.1f} pts", blocking=True),
-            self._confidence_factor(key='rr_quality', label='RR floor', score=max(min((((tp - entry) if bullish else (entry - tp)) / max(abs(entry - sl), point)) / 2.4, 1.0), 0.0), weight=15, passed=True, detail='Reward masih lebih besar dari risk baseline.'),
+            self._confidence_factor(key='rr_quality', label='RR floor', score=max(min(rr_value / 2.4, 1.0), 0.0), weight=15, passed=rr_value >= rr_floor, detail=f"RR {rr_value:.2f} vs hard floor {rr_floor:.2f}", blocking=True),
             self._confidence_factor(key='adx_expansion', label='ADX expansion', score=adx_expansion, weight=20, passed=current_adx >= 20 and current_adx >= prev_adx, detail=f"ADX {current_adx:.1f} vs prev {prev_adx:.1f}"),
             self._confidence_factor(key='break_close_strength', label='Break close strength', score=max(min(break_distance / 0.9, 1.0), 0.0), weight=18, passed=break_distance >= 0.25, detail=f"Break distance {break_distance:.2f} ATR dari level"),
             self._confidence_factor(key='retest_hold', label='Retest hold', score=max(min(1.0 - (retest_depth / 0.6), 1.0), 0.0), weight=17, passed=retest_depth <= 0.45, detail=f"Retest depth {retest_depth:.2f} ATR dari level"),
@@ -2937,10 +2963,12 @@ class StateStore:
         ema_gap = abs(ema20[-1] - ema50[-1]) / max(atr_last, point)
         continuation = abs(last_close - float(prev['close'])) / max(atr_last, point)
         trend_bias = 1.0 if ((bullish and trend_up) or ((not bullish) and trend_down)) else 0.0
+        rr_value = (((tp - entry) if bullish else (entry - tp)) / max(abs(entry - sl), point))
+        rr_floor = float(self._strategy_confidence_profile('VWAP_PULLBACK_TREND').get('rr_floor') or 0.0)
         factors = [
             self._confidence_factor(key='session_quality', label='Session quality', score=1.0 if session_context.get('allowed', True) else 0.0, weight=15, passed=session_context.get('allowed', True), detail=f"{session_context.get('label')} {'allowed' if session_context.get('allowed', True) else 'blocked'}", blocking=True),
             self._confidence_factor(key='spread_quality', label='Spread quality', score=max(min(1.0 - (spread_points / max(spread_guard, 1.0)), 1.0), 0.0), weight=15, passed=spread_points <= spread_guard, detail=f"{spread_points:.1f} pts vs guard {spread_guard:.1f} pts", blocking=True),
-            self._confidence_factor(key='rr_quality', label='RR floor', score=max(min((((tp - entry) if bullish else (entry - tp)) / max(abs(entry - sl), point)) / 2.2, 1.0), 0.0), weight=15, passed=True, detail='Target masih memberi ruang continuation yang sehat.'),
+            self._confidence_factor(key='rr_quality', label='RR floor', score=max(min(rr_value / 2.2, 1.0), 0.0), weight=15, passed=rr_value >= rr_floor, detail=f"RR {rr_value:.2f} vs hard floor {rr_floor:.2f}", blocking=True),
             self._confidence_factor(key='trend_alignment', label='Trend alignment', score=trend_bias * max(min(ema_gap / 0.8, 1.0), 0.0), weight=18, passed=trend_bias > 0 and ema_gap >= 0.2, detail=f"EMA gap {ema_gap:.2f} ATR, trend {'aligned' if trend_bias else 'mixed'}"),
             self._confidence_factor(key='pullback_quality', label='Pullback quality', score=max(min(1.0 - (vwap_gap / 1.1), 1.0), 0.0), weight=17, passed=vwap_gap <= 0.9, detail=f"Distance to VWAP {vwap_gap:.2f} ATR"),
             self._confidence_factor(key='continuation_trigger', label='Continuation trigger', score=max(min(continuation / 0.7, 1.0), 0.0), weight=10, passed=continuation >= 0.2, detail=f"Last close shift {continuation:.2f} ATR"),
@@ -2993,10 +3021,12 @@ class StateStore:
         reclaim_strength = abs(last_close - (sweep_low if bullish else sweep_high)) / max(atr_last, point)
         structure_shift = abs(last_close - prev_close) / max(atr_last, point)
         vwap_distance = abs(last_close - vwap[-1]) / max(atr_last, point)
+        rr_value = (((tp - entry) if bullish else (entry - tp)) / max(abs(entry - sl), point))
+        rr_floor = float(self._strategy_confidence_profile('LIQUIDITY_SWEEP_SCALP').get('rr_floor') or 0.0)
         factors = [
             self._confidence_factor(key='session_quality', label='Session quality', score=1.0 if session_context.get('allowed', True) else 0.0, weight=15, passed=session_context.get('allowed', True), detail=f"{session_context.get('label')} {'allowed' if session_context.get('allowed', True) else 'blocked'}", blocking=True),
             self._confidence_factor(key='spread_quality', label='Spread quality', score=max(min(1.0 - (spread_points / max(spread_guard, 1.0)), 1.0), 0.0), weight=18, passed=spread_points <= spread_guard * 0.9, detail=f"{spread_points:.1f} pts vs guard {spread_guard:.1f} pts", blocking=True),
-            self._confidence_factor(key='rr_quality', label='RR floor', score=max(min((((tp - entry) if bullish else (entry - tp)) / max(abs(entry - sl), point)) / 1.8, 1.0), 0.0), weight=12, passed=True, detail='Scalp tetap harus punya room yang cukup.'),
+            self._confidence_factor(key='rr_quality', label='RR floor', score=max(min(rr_value / 1.8, 1.0), 0.0), weight=12, passed=rr_value >= rr_floor, detail=f"RR {rr_value:.2f} vs hard floor {rr_floor:.2f}", blocking=True),
             self._confidence_factor(key='reclaim_quality', label='Reclaim quality', score=max(min(reclaim_strength / 0.8, 1.0), 0.0), weight=18, passed=reclaim_strength >= 0.3, detail=f"Reclaim {reclaim_strength:.2f} ATR dari swept level"),
             self._confidence_factor(key='micro_shift', label='Micro structure shift', score=max(min(structure_shift / 0.7, 1.0), 0.0), weight=15, passed=structure_shift >= 0.25, detail=f"Shift close {structure_shift:.2f} ATR vs prev candle"),
             self._confidence_factor(key='vwap_reclaim', label='VWAP alignment', score=max(min(1.0 - (vwap_distance / 1.0), 1.0), 0.0), weight=10, passed=vwap_distance <= 0.9, detail=f"Distance to VWAP {vwap_distance:.2f} ATR"),
@@ -3049,10 +3079,12 @@ class StateStore:
         edge_distance = abs((range_low - last_low) if bullish else (last_high - range_high)) / max(atr_last, point)
         mean_reversion_room = abs(vwap[-1] - entry) / max(atr_last, point)
         width_score = max(min((atr_last * 4.2 - range_width) / max(atr_last * 2.2, point), 1.0), 0.0)
+        rr_value = (((tp - entry) if bullish else (entry - tp)) / max(abs(entry - sl), point))
+        rr_floor = float(self._strategy_confidence_profile('RANGE_FADE_VWAP').get('rr_floor') or 0.0)
         factors = [
             self._confidence_factor(key='session_quality', label='Session quality', score=1.0 if session_context.get('allowed', True) else 0.0, weight=15, passed=session_context.get('allowed', True), detail=f"{session_context.get('label')} {'allowed' if session_context.get('allowed', True) else 'blocked'}", blocking=True),
             self._confidence_factor(key='spread_quality', label='Spread quality', score=max(min(1.0 - (spread_points / max(spread_guard, 1.0)), 1.0), 0.0), weight=15, passed=spread_points <= spread_guard, detail=f"{spread_points:.1f} pts vs guard {spread_guard:.1f} pts", blocking=True),
-            self._confidence_factor(key='rr_quality', label='RR floor', score=max(min((((tp - entry) if bullish else (entry - tp)) / max(abs(entry - sl), point)) / 1.6, 1.0), 0.0), weight=15, passed=True, detail='Mean reversion masih punya room ke VWAP.'),
+            self._confidence_factor(key='rr_quality', label='RR floor', score=max(min(rr_value / 1.6, 1.0), 0.0), weight=15, passed=rr_value >= rr_floor, detail=f"RR {rr_value:.2f} vs hard floor {rr_floor:.2f}", blocking=True),
             self._confidence_factor(key='range_quality', label='Range quality', score=width_score, weight=18, passed=range_width <= atr_last * 3.8 and current_adx <= 18, detail=f"Width {range_width / max(atr_last, point):.2f} ATR, ADX {current_adx:.1f}"),
             self._confidence_factor(key='edge_rejection', label='Edge rejection', score=max(min(edge_distance / 0.35, 1.0), 0.0), weight=19, passed=edge_distance >= 0.08, detail=f"Reject depth {edge_distance:.2f} ATR di edge"),
             self._confidence_factor(key='mean_reversion_room', label='Mean reversion room', score=max(min(mean_reversion_room / 1.0, 1.0), 0.0), weight=10, passed=mean_reversion_room >= 0.35, detail=f"Room ke VWAP {mean_reversion_room:.2f} ATR"),
