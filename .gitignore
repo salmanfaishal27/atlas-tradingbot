@@ -1,4 +1,21 @@
+# Keep only intentional Atlas project content
+
+# OpenClaw runtime/state
+.openclaw/
+!.openclaw/workspace-state.json
+
+# Logs and temp/runtime files
+*.log
+*.tmp
+*.temp
+*.pid
+uvicorn.log
+
+# Python runtime/build noise
 .venv/
 __pycache__/
-uvicorn.log
-.openclaw/auto-git-sync.log
+*.pyc
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
