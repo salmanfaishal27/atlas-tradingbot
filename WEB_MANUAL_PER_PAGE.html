@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Manual Per Halaman — Atlas Trading Dashboard</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; color: #111827; margin: 32px auto; max-width: 980px; line-height: 1.62; padding: 0 20px; }
+    h1 { font-size: 30px; margin-bottom: 8px; }
+    h2 { font-size: 24px; margin-top: 34px; border-bottom: 2px solid #111827; padding-bottom: 8px; }
+    h3 { font-size: 18px; margin-top: 24px; }
+    h4 { font-size: 15px; margin-top: 18px; }
+    .muted { color: #4b5563; }
+    .box { border: 1px solid #d1d5db; background: #f9fafb; border-radius: 10px; padding: 14px 16px; margin: 14px 0; }
+    .warn { border-color: #f59e0b; background: #fffbeb; }
+    ul, ol { margin-left: 22px; }
+    li { margin: 6px 0; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { border: 1px solid #d1d5db; padding: 10px; text-align: left; vertical-align: top; }
+    th { background: #f3f4f6; }
+    code { background: #f3f4f6; padding: 2px 6px; border-radius: 6px; }
+    .toc ul { margin-left: 18px; }
+  </style>
+</head>
+<body>
+  <h1>Manual Per Halaman — Atlas Trading Dashboard</h1>
+  <p class="muted">Dokumen ini menjelaskan setiap halaman web Atlas Trading Dashboard secara lebih detail, termasuk fungsi, tombol, dan cara penggunaannya.</p>
+
+  <div class="box toc">
+    <strong>Isi dokumen:</strong>
+    <ul>
+      <li>1. Dashboard</li>
+      <li>2. Operator Config</li>
+      <li>3. Strategies</li>
+      <li>4. Indicators</li>
+      <li>5. Trade History</li>
+      <li>6. Performance</li>
+      <li>7. Alur penggunaan lengkap dari awal sampai akhir</li>
+    </ul>
+  </div>
+
+  <h2>1. Dashboard</h2>
+  <p>Dashboard adalah pusat kontrol utama. Hampir semua keputusan operasional dimulai dari sini.</p>
+
+  <h3>1.1 Fungsi utama Dashboard</h3>
+  <ul>
+    <li>melihat status bot</li>
+    <li>melihat status MT5</li>
+    <li>melihat environment aktif</li>
+    <li>melihat runtime config summary</li>
+    <li>menjalankan atau menghentikan bot</li>
+    <li>melihat signal audit trail</li>
+    <li>memantau readiness sistem</li>
+  </ul>
+
+  <h3>1.2 Tombol di Dashboard</h3>
+  <table>
+    <thead>
+      <tr><th>Tombol</th><th>Fungsi</th><th>Kapan dipakai</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Start Bot</td><td>Menyalakan bot sesuai config aktif.</td><td>Setelah config selesai dicek.</td></tr>
+      <tr><td>Stop Bot</td><td>Menghentikan sesi bot secara normal.</td><td>Saat ingin berhenti normal atau ganti config.</td></tr>
+      <tr><td>Emergency Stop</td><td>Menghentikan jalur trading baru secara cepat dan tegas.</td><td>Saat ada anomali atau kondisi darurat.</td></tr>
+      <tr><td>Refresh</td><td>Refresh snapshot state.</td><td>Untuk melihat kondisi terbaru.</td></tr>
+      <tr><td>Operator Config</td><td>Membuka panel setting utama.</td><td>Sebelum Start Bot.</td></tr>
+      <tr><td>Rescan MT5</td><td>Scan ulang MT5.</td><td>Jika bridge/path MT5 terasa bermasalah.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>1.3 Runtime Config Summary</h3>
+  <p>Ini adalah area yang wajib dibaca sebelum bot dijalankan. Area ini menjelaskan konfigurasi runtime yang akan dipakai secara nyata.</p>
+  <ul>
+    <li>Primary strategy</li>
+    <li>Symbol / environment</li>
+    <li>Effective volume</li>
+    <li>Signal / indicator basis</li>
+    <li>SL / TP behavior</li>
+    <li>Active strategy stack</li>
+    <li>Execution policy</li>
+    <li>Guard / permission status</li>
+  </ul>
+
+  <h3>1.4 Cara baca Guard Status</h3>
+  <ul>
+    <li><strong>PASS</strong> = aman/lolos</li>
+    <li><strong>WARN</strong> = ada catatan kehati-hatian</li>
+    <li><strong>BLOCKED</strong> = ada penghalang nyata</li>
+  </ul>
+  <div class="box warn">
+    <strong>Penting:</strong> jika ada status <strong>BLOCKED</strong>, operator harus membaca alasannya sebelum melanjutkan. Jangan langsung Start Bot tanpa memahami blocker tersebut.
+  </div>
+
+  <h3>1.5 Signal Audit Trail</h3>
+  <p>Bagian ini menunjukkan lifecycle signal. Cocok dipakai untuk membaca:</p>
+  <ul>
+    <li>signal muncul dari strategy mana</li>
+    <li>signal ready / waiting / guarded</li>
+    <li>signal diblok policy atau guard apa</li>
+    <li>signal dieksekusi atau tidak</li>
+  </ul>
+
+  <h3>1.6 MT5 Demo Bridge Readiness</h3>
+  <p>Area ini dipakai untuk audit koneksi MT5. Yang perlu diperhatikan:</p>
+  <ul>
+    <li>terminal path</li>
+    <li>selected path source</li>
+    <li>requested symbol</li>
+    <li>initialize mode</li>
+    <li>login state hint</li>
+    <li>last runtime sync</li>
+    <li>last error</li>
+  </ul>
+
+  <h2>2. Operator Config</h2>
+  <p>Operator Config adalah panel pengaturan utama. Semua langkah awal harus dimulai dari sini sebelum Start Bot.</p>
+
+  <h3>2.1 Urutan setting yang benar</h3>
+  <ol>
+    <li>Pilih environment dulu</li>
+    <li>Pilih strategy mode</li>
+    <li>Pilih primary strategy</li>
+    <li>Pilih strategy aktif jika multi-strategy</li>
+    <li>Tentukan volume</li>
+    <li>Atur execution policy</li>
+    <li>Simpan config</li>
+    <li>Review Runtime Config Summary</li>
+  </ol>
+
+  <h3>2.2 Environment</h3>
+  <table>
+    <thead>
+      <tr><th>Mode</th><th>Fungsi</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>DEMO</td><td>Untuk pengujian dan supervised demo.</td></tr>
+      <tr><td>REAL</td><td>Untuk akun real; setelah Start Bot, sistem boleh auto-trading tanpa approval per-order.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>2.3 Strategy Mode</h3>
+  <ul>
+    <li><strong>Use enabled stack</strong> = pakai stack default yang aktif</li>
+    <li><strong>Selected multi-strategy stack</strong> = pilih beberapa strategy manual</li>
+    <li><strong>Single strategy only</strong> = hanya satu strategy aktif</li>
+  </ul>
+
+  <h3>2.4 Volume</h3>
+  <p>Field volume digunakan untuk menentukan lot. Mulailah dari ukuran kecil dan tetap perhatikan batas broker serta policy runtime.</p>
+
+  <h3>2.5 Execution Policy</h3>
+  <p>Field ini menentukan seberapa longgar bot boleh buka posisi. Komponen pentingnya:</p>
+  <ul>
+    <li>max total open positions</li>
+    <li>max positions per strategy</li>
+    <li>max positions per symbol</li>
+    <li>opposite-direction conflict</li>
+    <li>same-direction stacking</li>
+    <li>cooldown seconds</li>
+  </ul>
+
+  <h2>3. Strategies</h2>
+  <p>Halaman Strategies dipakai untuk memahami setiap strategy secara lebih detail.</p>
+
+  <h3>3.1 Informasi yang bisa dibaca</h3>
+  <ul>
+    <li>nama strategy</li>
+    <li>code</li>
+    <li>timeframe</li>
+    <li>estimated dan realized winrate</li>
+    <li>trade count</li>
+    <li>RR profile</li>
+    <li>mandatory indicators</li>
+    <li>optional indicators</li>
+    <li>risk note</li>
+    <li>entry checklist</li>
+  </ul>
+
+  <h3>3.2 Kapan halaman ini dipakai</h3>
+  <ul>
+    <li>saat ingin memilih strategy untuk Operator Config</li>
+    <li>saat ingin memahami sifat strategy tertentu</li>
+    <li>saat membandingkan strategy yang konservatif vs agresif</li>
+  </ul>
+
+  <h2>4. Indicators</h2>
+  <p>Halaman Indicators dipakai untuk audit struktur indikator dan keterkaitannya dengan strategy.</p>
+
+  <h3>4.1 Informasi yang bisa dibaca</h3>
+  <ul>
+    <li>nama indikator</li>
+    <li>role indikator</li>
+    <li>classification</li>
+    <li>parameter</li>
+    <li>linked strategies</li>
+    <li>best linked strategy</li>
+  </ul>
+
+  <h3>4.2 Kapan halaman ini dipakai</h3>
+  <ul>
+    <li>saat ingin memahami indikator apa yang menjadi core signal</li>
+    <li>saat audit sistem</li>
+    <li>saat meninjau apakah strategy terlalu kompleks atau tidak</li>
+  </ul>
+
+  <h2>5. Trade History</h2>
+  <p>Halaman ini dipakai untuk audit hasil trade.</p>
+
+  <h3>5.1 Dua bagian penting</h3>
+  <table>
+    <thead>
+      <tr><th>Bagian</th><th>Makna</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Broker-side MT5</td><td>Sumber audit hasil nyata dari broker.</td></tr>
+      <tr><td>Local app journal</td><td>Journal/sample lokal aplikasi, bukan broker truth.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>5.2 Apa yang harus dilihat di broker history</h3>
+  <ul>
+    <li>strategy</li>
+    <li>symbol</li>
+    <li>side</li>
+    <li>lot</li>
+    <li>entry</li>
+    <li>exit</li>
+    <li>pnl</li>
+    <li>closed time</li>
+    <li>position / deal / order id</li>
+  </ul>
+
+  <h2>6. Performance</h2>
+  <p>Halaman Performance dipakai untuk membaca perilaku sistem secara ringkas.</p>
+
+  <h3>6.1 Metrik penting</h3>
+  <ul>
+    <li>closed trades</li>
+    <li>win rate</li>
+    <li>loss rate</li>
+    <li>break-even rate</li>
+    <li>profit factor</li>
+    <li>average RR</li>
+    <li>expectancy</li>
+    <li>total PnL</li>
+    <li>max drawdown</li>
+  </ul>
+
+  <h3>6.2 Gunanya</h3>
+  <ul>
+    <li>membaca apakah sistem makin rapi atau tidak</li>
+    <li>membandingkan strategy</li>
+    <li>melihat apakah quality filter mulai berdampak</li>
+  </ul>
+
+  <h2>7. Alur Penggunaan Lengkap dari Awal sampai Akhir</h2>
+  <ol>
+    <li>Buka web Atlas.</li>
+    <li>Cek Dashboard: MT5 status, environment, readiness, spread.</li>
+    <li>Klik <strong>Operator Config</strong>.</li>
+    <li>Pilih environment dulu.</li>
+    <li>Pilih strategy mode.</li>
+    <li>Pilih strategy.</li>
+    <li>Set volume.</li>
+    <li>Set execution policy.</li>
+    <li>Simpan config.</li>
+    <li>Baca Runtime Config Summary.</li>
+    <li>Pastikan Guard Status tidak ada blocker fatal.</li>
+    <li>Klik <strong>Start Bot</strong>.</li>
+    <li>Monitor Signal Audit Trail.</li>
+    <li>Audit hasil di Trade History.</li>
+    <li>Evaluasi ringkas di Performance.</li>
+    <li>Jika selesai atau ada masalah, klik Stop Bot atau Emergency Stop.</li>
+  </ol>
+
+  <div class="box">
+    <strong>Ringkasan paling penting:</strong><br/>
+    Langkah pertama selalu <strong>buka Operator Config</strong> dan <strong>pilih environment</strong>.<br/>
+    Setelah itu baru tentukan strategy, volume, policy, review Runtime Summary, lalu Start Bot.
+  </div>
+</body>
+</html>

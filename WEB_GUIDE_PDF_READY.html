@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Panduan Penggunaan Web Atlas Trading Dashboard</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 22mm 16mm 20mm 16mm;
+    }
+    :root {
+      --ink: #111827;
+      --muted: #4b5563;
+      --line: #d1d5db;
+      --soft: #f3f4f6;
+      --brand: #0f172a;
+      --accent: #0ea5e9;
+      --warn: #92400e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 11.5pt;
+      line-height: 1.55;
+      background: white;
+    }
+    .cover {
+      min-height: 250mm;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 12mm 6mm;
+      page-break-after: always;
+    }
+    .cover-badge {
+      display: inline-block;
+      padding: 6px 12px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--muted);
+      font-size: 10pt;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+    }
+    h1 {
+      font-size: 28pt;
+      line-height: 1.15;
+      margin: 18px 0 12px;
+      color: var(--brand);
+    }
+    .subtitle {
+      font-size: 14pt;
+      color: var(--muted);
+      max-width: 720px;
+    }
+    .meta {
+      margin-top: 28px;
+      border-top: 2px solid var(--brand);
+      padding-top: 18px;
+      max-width: 520px;
+    }
+    .meta-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 5px 0;
+      border-bottom: 1px solid var(--line);
+      font-size: 10.5pt;
+    }
+    .page-break { page-break-before: always; }
+    h2 {
+      font-size: 18pt;
+      margin: 0 0 12px;
+      color: var(--brand);
+      border-bottom: 2px solid var(--brand);
+      padding-bottom: 6px;
+      page-break-after: avoid;
+    }
+    h3 {
+      font-size: 13.5pt;
+      margin: 22px 0 8px;
+      color: var(--brand);
+      page-break-after: avoid;
+    }
+    h4 {
+      font-size: 11.5pt;
+      margin: 16px 0 6px;
+      color: var(--brand);
+      page-break-after: avoid;
+    }
+    p, ul, ol, table, .figure, .note, .callout, pre {
+      page-break-inside: avoid;
+    }
+    p { margin: 10px 0; }
+    ul, ol { margin: 8px 0 10px 22px; }
+    li { margin: 4px 0; }
+    .toc {
+      page-break-after: always;
+    }
+    .toc ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+    .toc li {
+      padding: 6px 0;
+      border-bottom: 1px dotted var(--line);
+    }
+    .toc .indent { padding-left: 18px; color: var(--muted); }
+    .note, .callout {
+      border: 1px solid var(--line);
+      background: var(--soft);
+      padding: 12px 14px;
+      border-radius: 8px;
+      margin: 12px 0;
+    }
+    .callout strong { color: var(--warn); }
+    .figure {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px;
+      background: #fafafa;
+      margin: 14px 0;
+    }
+    .figure-title {
+      font-weight: 700;
+      margin-bottom: 8px;
+      color: var(--brand);
+    }
+    pre {
+      margin: 0;
+      white-space: pre-wrap;
+      font-family: "Courier New", monospace;
+      font-size: 9.3pt;
+      line-height: 1.45;
+      color: #111827;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 14px;
+      font-size: 10.5pt;
+    }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 8px 10px;
+      vertical-align: top;
+      text-align: left;
+    }
+    th {
+      background: var(--soft);
+      color: var(--brand);
+    }
+    .small { font-size: 9.8pt; color: var(--muted); }
+    .footer-space { height: 10mm; }
+  </style>
+</head>
+<body>
+  <section class="cover">
+    <div class="cover-badge">Dokumen Operasional</div>
+    <h1>Panduan Penggunaan Web<br/>Atlas Trading Dashboard</h1>
+    <div class="subtitle">
+      Dokumen formal ini menjelaskan cara menggunakan web Atlas Trading Dashboard untuk operasi trading berbasis MT5, mulai dari setup operator, membaca runtime summary, menjalankan bot, memantau signal, hingga evaluasi trade dan performance.
+    </div>
+    <div class="meta">
+      <div class="meta-row"><strong>Nama Sistem</strong><span>Atlas Trading Dashboard</span></div>
+      <div class="meta-row"><strong>Mode Dokumen</strong><span>PDF-ready / print-ready</span></div>
+      <div class="meta-row"><strong>Alamat Web Lokal</strong><span>http://127.0.0.1:8000</span></div>
+      <div class="meta-row"><strong>Bahasa</strong><span>Indonesia</span></div>
+      <div class="meta-row"><strong>Catatan</strong><span>Disusun dari UI dan struktur sistem aktif</span></div>
+    </div>
+  </section>
+
+  <section class="toc">
+    <h2>Daftar Isi</h2>
+    <ul>
+      <li>1. Tujuan Dokumen</li>
+      <li>2. Ringkasan Sistem</li>
+      <li>3. Struktur Navigasi Web</li>
+      <li>4. Dashboard Utama</li>
+      <li class="indent">4.1 Header Status</li>
+      <li class="indent">4.2 Command Center</li>
+      <li class="indent">4.3 Runtime Config Summary</li>
+      <li class="indent">4.4 Metric Cards</li>
+      <li class="indent">4.5 Signal Audit Trail</li>
+      <li class="indent">4.6 MT5 Demo Bridge Readiness</li>
+      <li>5. Operator Config</li>
+      <li>6. Cara Menjalankan Bot</li>
+      <li>7. Cara Membaca Signal dan Guard</li>
+      <li>8. Halaman Strategies</li>
+      <li>9. Halaman Indicators</li>
+      <li>10. Halaman Trade History</li>
+      <li>11. Halaman Performance</li>
+      <li>12. SOP Operasional Harian</li>
+      <li>13. Troubleshooting</li>
+      <li>14. Catatan Penting Operasional</li>
+      <li>15. Penutup</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>1. Tujuan Dokumen</h2>
+    <p>Dokumen ini dibuat untuk membantu operator memahami cara penggunaan web Atlas Trading Dashboard secara rinci, terstruktur, dan siap dijadikan panduan operasional harian.</p>
+    <div class="note">
+      <strong>Catatan:</strong> Di environment kerja ini tidak tersedia tool browser/screenshot/PDF renderer otomatis. Karena itu, bagian visual di dokumen ini menggunakan ilustrasi layout berbasis struktur UI aktual, bukan hasil tangkapan layar langsung dari browser.
+    </div>
+  </section>
+
+  <section>
+    <h2>2. Ringkasan Sistem</h2>
+    <p>Atlas Trading Dashboard adalah panel operasi trading berbasis MT5 yang mendukung workflow berikut:</p>
+    <ul>
+      <li>memilih environment <strong>DEMO</strong> atau <strong>REAL</strong>,</li>
+      <li>mengatur strategy dan execution policy,</li>
+      <li>meninjau runtime configuration sebelum bot dijalankan,</li>
+      <li>menjalankan bot dalam mode supervised,</li>
+      <li>membaca signal audit trail,</li>
+      <li>memisahkan broker trade history dari local journal,</li>
+      <li>mengevaluasi performance sistem secara ringkas.</li>
+    </ul>
+    <p>Prinsip dasar sistem ini adalah <strong>kualitas trade lebih penting daripada jumlah trade</strong>. Karena itu, no-trade, guard, dan filter bukan dianggap gangguan, melainkan bagian inti dari proteksi kualitas keputusan.</p>
+  </section>
+
+  <section>
+    <h2>3. Struktur Navigasi Web</h2>
+    <p>Web Atlas memiliki lima area utama:</p>
+    <table>
+      <thead>
+        <tr><th>Menu</th><th>Fungsi</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Dashboard</td><td>Pusat kontrol utama, status bot, runtime summary, guard status, dan signal trail.</td></tr>
+        <tr><td>Strategies</td><td>Melihat dan memahami strategy yang tersedia, indikator yang dipakai, risk note, dan profil setup.</td></tr>
+        <tr><td>Indicators</td><td>Melihat library indikator, relasi indikator ke strategy, dan perannya dalam stack aktif.</td></tr>
+        <tr><td>Trade History</td><td>Memisahkan broker history MT5 dari local journal aplikasi.</td></tr>
+        <tr><td>Performance</td><td>Ringkasan performa global dan per strategy.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>4. Dashboard Utama</h2>
+    <div class="figure">
+      <div class="figure-title">Gambar 1. Ilustrasi Layout Dashboard</div>
+      <pre>+--------------------------------------------------------------------------------------+
+| ATLAS OVERVIEW                                                                       |
+| Environment · Symbol · READY % · BOT STATUS · MT5 STATUS                            |
+| [Emergency Stop]                                                                     |
++--------------------------------------------------------------------------------------+
+| [Start Bot] [Stop Bot] [Emergency Stop] [Refresh] [Operator Config] [Rescan MT5]    |
++--------------------------------------------------------------------------------------+
+| Runtime Config Summary                                                               |
+| Metric Cards                                                                         |
+| Signal Audit Trail                                                                   |
+| MT5 Demo Bridge Readiness                                                            |
++--------------------------------------------------------------------------------------+</pre>
+    </div>
+
+    <h3>4.1 Header Status</h3>
+    <p>Bagian header menampilkan status inti sistem, yaitu environment aktif, symbol aktif, readiness score, status bot, dan status MT5. Header juga menyediakan tombol <strong>Emergency Stop</strong> untuk menghentikan operasi secara cepat bila diperlukan.</p>
+
+    <h3>4.2 Command Center</h3>
+    <p>Command center adalah area kontrol utama operator. Tombol-tombolnya memiliki fungsi berikut:</p>
+    <table>
+      <thead>
+        <tr><th>Tombol</th><th>Fungsi</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Start Bot</td><td>Menyalakan bot sesuai environment dan konfigurasi aktif.</td></tr>
+        <tr><td>Stop Bot</td><td>Menghentikan sesi bot secara normal.</td></tr>
+        <tr><td>Emergency Stop</td><td>Menghentikan jalur trading baru secara tegas.</td></tr>
+        <tr><td>Refresh</td><td>Mengambil snapshot state terbaru.</td></tr>
+        <tr><td>Operator Config</td><td>Membuka panel pengaturan operator.</td></tr>
+        <tr><td>Rescan MT5</td><td>Memindai ulang koneksi dan kandidat path MT5.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4.3 Runtime Config Summary</h3>
+    <p>Bagian ini adalah <strong>source of truth</strong> sebelum bot dijalankan. Operator wajib membaca bagian ini sebelum menekan Start Bot.</p>
+    <p>Informasi yang ditampilkan meliputi:</p>
+    <ul>
+      <li>primary strategy,</li>
+      <li>symbol dan environment,</li>
+      <li>effective volume,</li>
+      <li>signal / indicator basis,</li>
+      <li>parameter indikator penting,</li>
+      <li>SL/TP behavior,</li>
+      <li>active strategy stack,</li>
+      <li>execution policy,</li>
+      <li>guard / permission status.</li>
+    </ul>
+    <div class="callout"><strong>Penting:</strong> Jika Runtime Config Summary menunjukkan guard yang blocked, operator tidak boleh menganggap bot akan entry secara normal. Guard tersebut memang dibuat untuk menahan setup yang kualitasnya jelek atau berisiko.</div>
+
+    <h3>4.4 Metric Cards</h3>
+    <p>Metric cards merangkum status cepat seperti Bot Status, MT5 Status, Readiness, Spread, Floating PnL, Drawdown, Open Positions, Environment, dan Auto-Trading Session.</p>
+
+    <h3>4.5 Signal Audit Trail</h3>
+    <p>Signal Audit Trail menunjukkan jejak lifecycle signal. Area ini penting untuk memahami apakah signal sedang diproses, ditahan, diblok policy, dieksekusi, atau expired.</p>
+
+    <h3>4.6 MT5 Demo Bridge Readiness</h3>
+    <p>Bagian ini menampilkan kesehatan koneksi dan integrasi MT5. Operator dapat melihat terminal path, selected path source, requested symbol, initialize mode, login state hint, runtime sync terakhir, dan last error.</p>
+  </section>
+
+  <section>
+    <h2>5. Operator Config</h2>
+    <div class="figure">
+      <div class="figure-title">Gambar 2. Ilustrasi Layout Operator Config</div>
+      <pre>+--------------------------------------------------------------------------------------+
+| Operator Config                                                                      |
++--------------------------------------------------------------------------------------+
+| Environment: DEMO / REAL                                                             |
+| Strategy Mode: enabled stack / multi-strategy / single strategy                      |
+| Primary Strategy                                                                     |
+| Selected Strategies                                                                  |
+| Volume (lot)                                                                         |
+| Indicator Mode                                                                       |
++--------------------------------------------------------------------------------------+
+| Execution Policy                                                                     |
+| - Max total open positions                                                           |
+| - Max positions per strategy                                                         |
+| - Max positions per symbol                                                           |
+| - Opposite-direction conflict                                                        |
+| - Same-direction stacking                                                            |
+| - Cooldown seconds                                                                   |
++--------------------------------------------------------------------------------------+</pre>
+    </div>
+    <p>Operator Config adalah tempat operator menetapkan perilaku runtime yang akan dipakai bot.</p>
+    <h3>Langkah setup dasar</h3>
+    <ol>
+      <li>Pilih <strong>Environment</strong>: DEMO atau REAL.</li>
+      <li>Pilih <strong>Strategy Mode</strong>:</li>
+    </ol>
+    <ul>
+      <li><strong>Use enabled stack</strong> untuk memakai stack strategy default,</li>
+      <li><strong>Selected multi-strategy stack</strong> untuk memilih beberapa strategy,</li>
+      <li><strong>Single strategy only</strong> untuk hanya menjalankan satu strategy.</li>
+    </ul>
+    <ol start="3">
+      <li>Pilih <strong>Primary Strategy</strong>.</li>
+      <li>Masukkan <strong>Volume (lot)</strong>.</li>
+      <li>Atur <strong>Execution Policy</strong>.</li>
+      <li>Simpan konfigurasi, lalu review kembali di Runtime Config Summary.</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>6. Cara Menjalankan Bot</h2>
+    <h3>6.1 Jalur DEMO</h3>
+    <ol>
+      <li>Pastikan environment = <strong>DEMO</strong>.</li>
+      <li>Review strategy, lot, policy, dan guard.</li>
+      <li>Klik <strong>Start Bot</strong>.</li>
+      <li>Monitor Signal Audit Trail, Trade History, dan status MT5.</li>
+    </ol>
+
+    <h3>6.2 Jalur REAL</h3>
+    <ol>
+      <li>Pastikan account real yang ingin dipakai memang benar.</li>
+      <li>Pilih environment = <strong>REAL</strong>.</li>
+      <li>Review Runtime Config Summary secara teliti.</li>
+      <li>Klik <strong>Start Bot</strong>.</li>
+      <li>Setelah bot status RUNNING, sistem boleh auto-trading tanpa approval per-order, selama guard runtime tetap lolos.</li>
+    </ol>
+
+    <div class="figure">
+      <div class="figure-title">Gambar 3. Alur Menjalankan Bot</div>
+      <pre>[Operator Config selesai]
+        ↓
+[Review Runtime Config Summary]
+        ↓
+[Klik Start Bot]
+        ↓
+[Bot status: ARMED / RUNNING]
+        ↓
+[Signal scan -> validation -> execution jika lolos guard]</pre>
+    </div>
+
+    <h3>6.3 Kapan pakai Stop Bot</h3>
+    <p>Stop Bot digunakan saat operator ingin menghentikan sesi trading secara normal, mengganti konfigurasi, atau berhenti menerima order baru.</p>
+
+    <h3>6.4 Kapan pakai Emergency Stop</h3>
+    <p>Emergency Stop digunakan saat ada anomali, risiko mendadak, atau kebutuhan menghentikan trading path secepat mungkin.</p>
+  </section>
+
+  <section>
+    <h2>7. Cara Membaca Signal dan Guard</h2>
+    <table>
+      <thead>
+        <tr><th>Status</th><th>Makna</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>ready</td><td>Signal lolos gating utama dan siap dipertimbangkan untuk eksekusi.</td></tr>
+        <tr><td>guarded</td><td>Signal ditahan karena ada guard aktif, confidence rendah, RR di bawah floor, regime tidak cocok, atau event/news guard.</td></tr>
+        <tr><td>waiting</td><td>Setup belum matang, masih menunggu validasi kondisi tambahan.</td></tr>
+      </tbody>
+    </table>
+    <p>Guard yang sekarang bisa berpengaruh antara lain:</p>
+    <ul>
+      <li>session filter,</li>
+      <li>spread guard,</li>
+      <li>confidence scoring,</li>
+      <li>multi-factor validation,</li>
+      <li>hard RR floor,</li>
+      <li>market regime filter,</li>
+      <li>news/high-impact event guard.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>8. Halaman Strategies</h2>
+    <p>Halaman Strategies menjelaskan strategy yang tersedia, indikator wajib dan opsional, RR profile, estimated dan realized winrate, risk note, dan entry checklist.</p>
+    <div class="figure">
+      <div class="figure-title">Gambar 4. Ilustrasi Halaman Strategies</div>
+      <pre>+--------------------------------------------------------------------------------------+
+| Strategies                                                                           |
+| Active Strategies | Scalping | Non-Scalping | With Live Trade Data                   |
++--------------------------------------------------------------------------------------+
+| Strategy Card                                                                        |
+| - name, code, timeframe, WR, RR profile                                              |
+| - mandatory indicators                                                               |
+| - optional indicators                                                                |
+| - risk note                                                                          |
+| - entry checklist                                                                    |
+| - toggle ON/OFF                                                                      |
++--------------------------------------------------------------------------------------+</pre>
+    </div>
+  </section>
+
+  <section>
+    <h2>9. Halaman Indicators</h2>
+    <p>Halaman Indicators digunakan untuk memahami library indikator dan relasinya terhadap strategy aktif.</p>
+    <div class="figure">
+      <div class="figure-title">Gambar 5. Ilustrasi Halaman Indicators</div>
+      <pre>+--------------------------------------------------------------------------------------+
+| Indicators                                                                           |
+| Indicator Library | Enabled Indicators | With Live Trade Data | Aggregate Coverage   |
++--------------------------------------------------------------------------------------+
+| Indicator Card                                                                       |
+| - name, role, classification                                                         |
+| - parameters                                                                         |
+| - linked strategies                                                                  |
+| - top strategy                                                                       |
+| - toggle ON/OFF                                                                      |
++--------------------------------------------------------------------------------------+</pre>
+    </div>
+  </section>
+
+  <section>
+    <h2>10. Halaman Trade History</h2>
+    <p>Trade History membedakan dengan jelas antara broker history MT5 dan local app journal.</p>
+    <table>
+      <thead>
+        <tr><th>Bagian</th><th>Fungsi</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Broker-side MT5</td><td>Menunjukkan closed deals / orders dari broker. Ini sumber audit utama untuk hasil trading nyata.</td></tr>
+        <tr><td>Local app journal</td><td>Menunjukkan jurnal lokal/sample. Tidak boleh disamakan dengan broker history.</td></tr>
+      </tbody>
+    </table>
+    <div class="figure">
+      <div class="figure-title">Gambar 6. Ilustrasi Halaman Trade History</div>
+      <pre>+--------------------------------------------------------------------------------------+
+| Trade History                                                                        |
+| [Filter] [Export CSV]                                                                |
++--------------------------------------------------------------------------------------+
+| Broker-side MT5 Closed Deals / Orders Sync                                           |
+| Local app journal                                                                    |
++--------------------------------------------------------------------------------------+</pre>
+    </div>
+  </section>
+
+  <section>
+    <h2>11. Halaman Performance</h2>
+    <p>Halaman Performance dipakai untuk membaca closed trades, win/loss/BE ratio, profit factor, average RR, expectancy, total PnL, dan max drawdown.</p>
+    <div class="figure">
+      <div class="figure-title">Gambar 7. Ilustrasi Halaman Performance</div>
+      <pre>+--------------------------------------------------------------------------------------+
+| Performance                                                                          |
+| Closed Trades | Winrate | Profit Factor | Average RR | Total PnL | Max DD           |
++--------------------------------------------------------------------------------------+
+| Data notes                                                                           |
+| Strategy Performance Cards                                                           |
++--------------------------------------------------------------------------------------+</pre>
+    </div>
+  </section>
+
+  <section>
+    <h2>12. SOP Operasional Harian</h2>
+    <h3>12.1 SOP Demo Moderat</h3>
+    <ol>
+      <li>Buka web lokal di <strong>http://127.0.0.1:8000</strong>.</li>
+      <li>Cek MT5 status, bot status, dan readiness.</li>
+      <li>Buka Operator Config.</li>
+      <li>Pilih environment = <strong>DEMO</strong>.</li>
+      <li>Pilih strategy mode = <strong>Selected multi-strategy stack</strong>.</li>
+      <li>Aktifkan dua strategy awal:</li>
+    </ol>
+    <ul>
+      <li>BREAKOUT_RETEST_ADX</li>
+      <li>VWAP_PULLBACK_TREND</li>
+    </ul>
+    <ol start="7">
+      <li>Atur execution policy konservatif-menengah:</li>
+    </ol>
+    <ul>
+      <li>max total open positions = 2</li>
+      <li>max positions per strategy = 1</li>
+      <li>max positions per symbol = 1</li>
+      <li>opposite conflict = block</li>
+      <li>same-direction stacking = false</li>
+      <li>cooldown = 300 detik</li>
+    </ul>
+    <ol start="8">
+      <li>Simpan konfigurasi.</li>
+      <li>Review Runtime Config Summary.</li>
+      <li>Jika guard tidak ada yang fatal, klik <strong>Start Bot</strong>.</li>
+      <li>Monitor Signal Audit Trail dan Trade History.</li>
+      <li>Gunakan Stop Bot atau Emergency Stop jika kondisi market tidak sehat.</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>13. Troubleshooting</h2>
+    <table>
+      <thead>
+        <tr><th>Masalah</th><th>Kemungkinan Sebab</th><th>Tindakan</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Web tidak terbuka</td><td>Server tidak jalan / error runtime</td><td>Cek apakah app merespons 200 di port 8000, lalu restart jika perlu.</td></tr>
+        <tr><td>Banyak signal tapi tidak ada trade</td><td>Signal guarded, spread terlalu lebar, RR jelek, regime/noise, news guard aktif</td><td>Cek Signal Audit Trail dan Guard Status.</td></tr>
+        <tr><td>Semua signal guarded</td><td>Market buruk atau policy terlalu ketat</td><td>Audit market condition dulu sebelum menganggap ini bug.</td></tr>
+        <tr><td>REAL mode tidak entry</td><td>Guard runtime, spread, MT5 handshake, event risk</td><td>Cek environment, Start Bot, ATLAS_ENABLE_MT5_ORDERS, dan guard summary.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>14. Catatan Penting Operasional</h2>
+    <ul>
+      <li>No-trade adalah keputusan valid.</li>
+      <li>Guard yang sering menahan entry tidak selalu berarti sistem rusak.</li>
+      <li>Trade history broker lebih penting daripada local journal untuk audit hasil nyata.</li>
+      <li>Untuk akun REAL, Start Bot adalah otorisasi level sesi, bukan approval per-order.</li>
+      <li>Walau demikian, runtime tetap tunduk pada guard spread, RR, confidence, regime, dan news.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>15. Penutup</h2>
+    <p>Atlas Trading Dashboard dirancang untuk membantu operator mengambil keputusan trading yang lebih rapi, lebih selektif, dan lebih mudah diaudit. Dokumen ini dapat dijadikan manual operasional dasar untuk penggunaan harian.</p>
+    <p class="small">Saran penggunaan: print dokumen ini ke PDF melalui browser/editor yang tersedia di host agar bisa dibagikan sebagai manual formal.</p>
+    <div class="footer-space"></div>
+  </section>
+</body>
+</html>

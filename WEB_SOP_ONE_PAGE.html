@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SOP Singkat Atlas Trading Dashboard</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; color: #111827; margin: 32px auto; max-width: 920px; line-height: 1.55; padding: 0 20px; }
+    h1 { font-size: 28px; margin-bottom: 8px; }
+    h2 { font-size: 20px; margin-top: 28px; border-bottom: 2px solid #111827; padding-bottom: 6px; }
+    h3 { font-size: 16px; margin-top: 20px; }
+    .muted { color: #4b5563; }
+    .box { border: 1px solid #d1d5db; background: #f9fafb; border-radius: 10px; padding: 14px 16px; margin: 14px 0; }
+    ul, ol { margin-left: 22px; }
+    li { margin: 6px 0; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { border: 1px solid #d1d5db; padding: 10px; text-align: left; vertical-align: top; }
+    th { background: #f3f4f6; }
+    code { background: #f3f4f6; padding: 2px 6px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <h1>SOP Super Singkat — Atlas Trading Dashboard</h1>
+  <p class="muted">Dokumen ini adalah SOP 1 halaman untuk penggunaan harian web Atlas Trading Dashboard.</p>
+
+  <div class="box">
+    <strong>Alamat web:</strong> <code>http://127.0.0.1:8000</code><br/>
+    <strong>Prinsip utama:</strong> quality trade &gt; jumlah trade, no-trade adalah keputusan valid.
+  </div>
+
+  <h2>1. Urutan Penggunaan dari Awal sampai Akhir</h2>
+  <ol>
+    <li>Buka web Atlas.</li>
+    <li>Cek <strong>Bot Status</strong>, <strong>MT5 Status</strong>, <strong>Environment</strong>, dan <strong>Readiness</strong> di Dashboard.</li>
+    <li>Klik <strong>Operator Config</strong>.</li>
+    <li>Pilih <strong>Environment</strong> dulu: <code>DEMO</code> atau <code>REAL</code>.</li>
+    <li>Pilih <strong>Strategy Mode</strong>:
+      <ul>
+        <li><code>Use enabled stack</code></li>
+        <li><code>Selected multi-strategy stack</code></li>
+        <li><code>Single strategy only</code></li>
+      </ul>
+    </li>
+    <li>Pilih strategy yang mau dipakai.</li>
+    <li>Set <strong>Volume (lot)</strong>.</li>
+    <li>Set <strong>Execution Policy</strong>.</li>
+    <li>Simpan config.</li>
+    <li>Baca <strong>Runtime Config Summary</strong>.</li>
+    <li>Pastikan guard tidak menunjukkan blocker fatal.</li>
+    <li>Klik <strong>Start Bot</strong>.</li>
+    <li>Monitor <strong>Signal Audit Trail</strong>, <strong>Trade History</strong>, dan <strong>Performance</strong>.</li>
+    <li>Gunakan <strong>Stop Bot</strong> untuk berhenti normal.</li>
+    <li>Gunakan <strong>Emergency Stop</strong> jika ada kondisi tidak wajar.</li>
+  </ol>
+
+  <h2>2. Fungsi Tombol Utama</h2>
+  <table>
+    <thead>
+      <tr><th>Tombol</th><th>Fungsi</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Start Bot</td><td>Menyalakan bot sesuai config aktif.</td></tr>
+      <tr><td>Stop Bot</td><td>Menghentikan sesi bot secara normal.</td></tr>
+      <tr><td>Emergency Stop</td><td>Menghentikan jalur trading baru secara tegas.</td></tr>
+      <tr><td>Refresh</td><td>Mengambil snapshot state terbaru.</td></tr>
+      <tr><td>Operator Config</td><td>Membuka panel pengaturan environment, strategy, volume, dan policy.</td></tr>
+      <tr><td>Rescan MT5</td><td>Memindai ulang koneksi atau kandidat path MT5.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>3. Checklist Sebelum Start Bot</h2>
+  <ul>
+    <li>Environment sudah benar.</li>
+    <li>Strategy aktif sudah benar.</li>
+    <li>Lot sudah benar.</li>
+    <li>Execution policy tidak terlalu longgar.</li>
+    <li>Runtime Config Summary sesuai niat operator.</li>
+    <li>Guard Status tidak ada blocker fatal.</li>
+    <li>MT5 status sehat.</li>
+  </ul>
+
+  <h2>4. Rekomendasi Setting Awal</h2>
+  <div class="box">
+    <strong>Demo Moderat</strong><br/>
+    Environment: <code>DEMO</code><br/>
+    Strategy Mode: <code>Selected multi-strategy stack</code><br/>
+    Strategy: <code>BREAKOUT_RETEST_ADX</code> + <code>VWAP_PULLBACK_TREND</code><br/>
+    Max total open positions: <code>2</code><br/>
+    Max positions per strategy: <code>1</code><br/>
+    Max positions per symbol: <code>1</code><br/>
+    Opposite conflict: <code>block</code><br/>
+    Same-direction stacking: <code>false</code><br/>
+    Cooldown: <code>300</code> detik
+  </div>
+
+  <h2>5. Cara Membaca Status Signal</h2>
+  <ul>
+    <li><strong>ready</strong> = signal lolos gating utama</li>
+    <li><strong>guarded</strong> = signal ditahan karena guard/filter aktif</li>
+    <li><strong>waiting</strong> = setup belum matang</li>
+  </ul>
+
+  <h2>6. Kapan Harus Stop</h2>
+  <ul>
+    <li>Market terlalu noisy / tidak jelas</li>
+    <li>Ada anomali runtime</li>
+    <li>MT5 bridge error</li>
+    <li>Ingin ganti config</li>
+    <li>Sesi trading selesai</li>
+  </ul>
+
+  <h2>7. Catatan Operasional Penting</h2>
+  <ul>
+    <li>Kalau banyak signal ditahan, belum tentu sistem rusak. Bisa jadi filter bekerja.</li>
+    <li>Trade History broker lebih penting daripada local journal untuk audit hasil nyata.</li>
+    <li>Untuk REAL mode, Start Bot adalah otorisasi level sesi, bukan approval per-order.</li>
+    <li>Tetap prioritaskan quality trade, bukan jumlah trade.</li>
+  </ul>
+</body>
+</html>
