@@ -251,8 +251,8 @@ def _resolve_strategy_modes(state_snapshot):
     auto_reason = None
 
     if auto_ultra_overlap and in_overlap and strategy_mode == "atlas_aggressive_live":
-        active_strategy_mode = "ultra_aggressive"
-        auto_reason = "Auto-switched to ultra_aggressive during London-NY overlap"
+        active_strategy_mode = "flash_scalp"
+        auto_reason = "Auto-switched to flash_scalp during London-NY overlap"
 
     return {
         "primary": strategy_mode,

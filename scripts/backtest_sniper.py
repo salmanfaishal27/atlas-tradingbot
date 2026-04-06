@@ -113,6 +113,27 @@ PRESETS = {
         "ALLOW_LOW_CONFIDENCE": True,
         "TRAILING_START_R": 1.7,
     },
+    "flash_scalp": {
+        "SCALP_SESSION_START_UTC": 12,
+        "SCALP_SESSION_END_UTC": 16,
+        "MIN_SCORE_TO_TRADE": 4,
+        "MAX_SPREAD_POINTS": 520,
+        "MIN_ATR_POINTS": 1400,
+        "MAX_ATR_POINTS": 22000,
+        "MIN_BODY_TO_RANGE": 0.18,
+        "LOOKBACK_SWEEP_BARS": 4,
+        "BREAKOUT_LOOKBACK_BARS": 8,
+        "RETEST_TOLERANCE_ATR": 0.26,
+        "DEFAULT_SPREAD_POINTS": 405,
+        "M1_CONFIRM_BREAK_BUFFER": -0.035,
+        "ALLOW_LOW_CONFIDENCE": True,
+        "RR_BY_CONFIDENCE": {"low": 1.2, "medium": 1.5, "high": 1.8},
+        "BREAKEVEN_R_MULTIPLIER": 0.6,
+        "PARTIAL_R_MULTIPLIER": 0.9,
+        "PARTIAL_CLOSE_FRACTION": 0.6,
+        "TRAILING_START_R": 1.0,
+        "TRAILING_DISTANCE_R": 0.45,
+    },
 }
 
 
