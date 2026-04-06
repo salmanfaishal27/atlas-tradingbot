@@ -123,10 +123,11 @@ def _extract_entry_plan(signal, decision, entry, point, execution_mode="aggressi
     signal_flags = signal.get("signals", {}) if isinstance(signal, dict) else {}
 
     strategy_mode = signal.get("signalMode") or execution_meta.get("executionMode") or "atlas_aggressive_live"
+    fast_mode = strategy_mode in {"flash_scalp", "atlas_aggressive_live"}
     flash_mode = strategy_mode == "flash_scalp"
-    confidence_rr = {"low": 1.0, "medium": 1.3, "high": 1.6} if flash_mode else {"low": 1.8, "medium": 2.2, "high": 2.8}
+    confidence_rr = {"low": 1.0, "medium": 1.3, "high": 1.6} if flash_mode else ({"low": 1.3, "medium": 1.7, "high": 2.1} if strategy_mode == "atlas_aggressive_live" else {"low": 1.8, "medium": 2.2, "high": 2.8})
     conservative_rr = {"low": 1.6, "medium": 2.0, "high": 2.4}
-    rr_map = conservative_rr if execution_mode == "conservative" and not flash_mode else confidence_rr
+    rr_map = conservative_rr if execution_mode == "conservative" and not fast_mode else confidence_rr
     rr = rr_map.get(confidence, RR_MULTIPLIER)
 
     if decision == "BUY":
@@ -162,13 +163,13 @@ def _extract_entry_plan(signal, decision, entry, point, execution_mode="aggressi
         "tp": float(tp),
         "risk": float(risk),
         "atr": atr_proxy,
-        "maxHoldBars": 2 if flash_mode else MAX_HOLD_BARS_DEFAULT,
-        "exitOnMomentumLoss": flash_mode,
-        "breakevenR": 0.5 if flash_mode else BREAKEVEN_R_MULTIPLIER,
-        "partialR": 0.8 if flash_mode else PARTIAL_R_MULTIPLIER,
-        "trailingStartR": 0.9 if flash_mode else TRAILING_START_R,
-        "trailingDistanceR": 0.35 if flash_mode else TRAILING_DISTANCE_R,
-        "partialCloseFraction": 0.6 if flash_mode else PARTIAL_CLOSE_FRACTION,
+        "maxHoldBars": 2 if flash_mode else (4 if strategy_mode == "atlas_aggressive_live" else MAX_HOLD_BARS_DEFAULT),
+        "exitOnMomentumLoss": fast_mode,
+        "breakevenR": 0.5 if flash_mode else (0.8 if strategy_mode == "atlas_aggressive_live" else BREAKEVEN_R_MULTIPLIER),
+        "partialR": 0.8 if flash_mode else (1.1 if strategy_mode == "atlas_aggressive_live" else PARTIAL_R_MULTIPLIER),
+        "trailingStartR": 0.9 if flash_mode else (1.2 if strategy_mode == "atlas_aggressive_live" else TRAILING_START_R),
+        "trailingDistanceR": 0.35 if flash_mode else (0.5 if strategy_mode == "atlas_aggressive_live" else TRAILING_DISTANCE_R),
+        "partialCloseFraction": 0.6 if flash_mode else (0.5 if strategy_mode == "atlas_aggressive_live" else PARTIAL_CLOSE_FRACTION),
     }
 
 
@@ -463,7 +464,8 @@ def manage_open_positions(mt5_client, positions, trade_state, symbol_info_by_nam
 
         hold_minutes = max(0.0, (time.time() - float(getattr(position, "time", time.time()) or time.time())) / 60.0)
         max_hold_bars = int(state.get("maxHoldBars", MAX_HOLD_BARS_DEFAULT) or MAX_HOLD_BARS_DEFAULT)
-        if max_hold_bars <= 2 and hold_minutes >= 10:
+        max_hold_minutes = 10 if max_hold_bars <= 2 else (20 if max_hold_bars <= 4 else None)
+        if max_hold_minutes is not None and hold_minutes >= max_hold_minutes:
             close_result = _close_position(mt5_client, position, reason="time_exit")
             if close_result.get("ok"):
                 management_events.append({
