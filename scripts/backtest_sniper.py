@@ -104,6 +104,15 @@ PRESETS = {
         "ALLOW_LOW_CONFIDENCE": False,
         "TRAILING_START_R": 1.8,
     },
+    "ultra_aggressive": {
+        "MIN_SCORE_TO_TRADE": 5,
+        "MAX_SPREAD_POINTS": 480,
+        "MIN_BODY_TO_RANGE": 0.24,
+        "DEFAULT_SPREAD_POINTS": 395,
+        "M1_CONFIRM_BREAK_BUFFER": -0.025,
+        "ALLOW_LOW_CONFIDENCE": True,
+        "TRAILING_START_R": 1.7,
+    },
 }
 
 

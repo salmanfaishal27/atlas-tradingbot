@@ -57,6 +57,24 @@ PRESETS = {
         "retest_bonus": 1,
         "rejection_penalty": 0,
     },
+    "ultra_aggressive": {
+        "scalp_session_start_utc": 5,
+        "scalp_session_end_utc": 21,
+        "max_spread_points": 480,
+        "min_atr_points": 1500,
+        "max_atr_points": 19000,
+        "min_body_to_range": 0.24,
+        "lookback_sweep_bars": 5,
+        "breakout_lookback_bars": 9,
+        "retest_tolerance_atr": 0.24,
+        "min_score_to_trade": 5,
+        "m1_confirm_break_buffer_points": -25,
+        "allow_low_confidence": True,
+        "continuation_bonus": 2,
+        "breakout_bonus": 2,
+        "retest_bonus": 1,
+        "rejection_penalty": 0,
+    },
 }
 
 DEFAULT_SIGNAL_MODE = "aggressive"
