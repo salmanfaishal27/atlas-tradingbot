@@ -12,6 +12,7 @@ const defaultState = {
   mode: "demo-live",
   strategyMode: "atlas_aggressive_live",
   fallbackStrategyMode: "conservative",
+  autoUltraOverlap: true,
   updatedAt: new Date().toISOString(),
 };
 
@@ -30,7 +31,7 @@ async function readState() {
   return JSON.parse(raw);
 }
 
-async function writeState(state: { running: boolean; mode: string; strategyMode?: string; fallbackStrategyMode?: string; updatedAt: string }) {
+async function writeState(state: { running: boolean; mode: string; strategyMode?: string; fallbackStrategyMode?: string; autoUltraOverlap?: boolean; updatedAt: string }) {
   await ensureStateFile();
   await fs.writeFile(stateFile, JSON.stringify(state, null, 2), "utf8");
 }
@@ -48,6 +49,7 @@ export async function POST(req: NextRequest) {
 
     const requestedStrategyMode = body?.strategyMode;
     const requestedFallbackStrategyMode = body?.fallbackStrategyMode;
+    const requestedAutoUltraOverlap = body?.autoUltraOverlap;
 
     const nextState = {
       ...current,
@@ -55,6 +57,7 @@ export async function POST(req: NextRequest) {
       mode: current.mode ?? "demo-live",
       strategyMode: requestedStrategyMode ?? current.strategyMode ?? "atlas_aggressive_live",
       fallbackStrategyMode: requestedFallbackStrategyMode ?? current.fallbackStrategyMode ?? "conservative",
+      autoUltraOverlap: requestedAutoUltraOverlap ?? current.autoUltraOverlap ?? true,
       updatedAt: new Date().toISOString(),
     };
 

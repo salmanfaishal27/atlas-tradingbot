@@ -31,6 +31,8 @@ NEWS_BLOCK_AFTER_MIN = 10
 NEWS_SOFT_WARN_BEFORE_MIN = 30
 NEWS_SOFT_WARN_AFTER_MIN = 15
 NEWS_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+AUTO_ULTRA_OVERLAP_START_UTC = 12
+AUTO_ULTRA_OVERLAP_END_UTC = 16
 
 
 def ensure_files():
@@ -238,6 +240,30 @@ def _get_news_state():
     return state
 
 
+def _resolve_strategy_modes(state_snapshot):
+    strategy_mode = state_snapshot.get("strategyMode") or "atlas_aggressive_live"
+    fallback_strategy_mode = state_snapshot.get("fallbackStrategyMode") or "conservative"
+    auto_ultra_overlap = bool(state_snapshot.get("autoUltraOverlap", True))
+
+    now_utc = datetime.now(timezone.utc)
+    in_overlap = AUTO_ULTRA_OVERLAP_START_UTC <= now_utc.hour < AUTO_ULTRA_OVERLAP_END_UTC
+    active_strategy_mode = strategy_mode
+    auto_reason = None
+
+    if auto_ultra_overlap and in_overlap and strategy_mode == "atlas_aggressive_live":
+        active_strategy_mode = "ultra_aggressive"
+        auto_reason = "Auto-switched to ultra_aggressive during London-NY overlap"
+
+    return {
+        "primary": strategy_mode,
+        "active": active_strategy_mode,
+        "fallback": fallback_strategy_mode,
+        "autoUltraOverlap": auto_ultra_overlap,
+        "inOverlap": in_overlap,
+        "autoReason": auto_reason,
+    }
+
+
 def place_market_order(mt5_client, symbol_name, decision, signal, symbol_info):
     tick = mt5_client.symbol_info_tick(symbol_name)
     if tick is None:
@@ -442,9 +468,10 @@ def fetch_mt5_snapshot_and_signal_and_maybe_trade():
         mt5.shutdown()
         return {"connected": False, "error": f"terminal/account unavailable: {error}"}
 
-    state_snapshot = read_json(STATE_PATH, {"strategyMode": "atlas_tuned_v1", "fallbackStrategyMode": "conservative"})
-    strategy_mode = state_snapshot.get("strategyMode") or "atlas_tuned_v1"
-    fallback_strategy_mode = state_snapshot.get("fallbackStrategyMode") or "conservative"
+    state_snapshot = read_json(STATE_PATH, {"strategyMode": "atlas_aggressive_live", "fallbackStrategyMode": "conservative", "autoUltraOverlap": True})
+    strategy_modes = _resolve_strategy_modes(state_snapshot)
+    strategy_mode = strategy_modes["active"]
+    fallback_strategy_mode = strategy_modes["fallback"]
     signal = evaluate_sniper(mt5, symbol_name, mode=strategy_mode, fallback_mode=fallback_strategy_mode)
     news_state = _get_news_state()
     open_count, positions = count_open_positions(mt5, symbol_name)
@@ -527,12 +554,15 @@ def fetch_mt5_snapshot_and_signal_and_maybe_trade():
         },
         "sniper": signal,
         "strategyConfig": {
-            "primary": strategy_mode,
+            "primary": strategy_modes["primary"],
             "fallback": fallback_strategy_mode,
             "fallbackUsed": bool(execution_info.get("fallbackUsed")),
             "activeMode": execution_info.get("executionMode") if execution_info.get("used") else strategy_mode,
             "signalMode": signal.get("signalMode") if isinstance(signal, dict) else strategy_mode,
             "executionMode": execution_info.get("executionMode") if execution_info.get("used") else strategy_mode,
+            "autoUltraOverlap": strategy_modes["autoUltraOverlap"],
+            "inOverlap": strategy_modes["inOverlap"],
+            "autoReason": strategy_modes["autoReason"],
         },
         "trade": {
             "attempted": decision in ["BUY", "SELL"] and trade_block_reason is None,
