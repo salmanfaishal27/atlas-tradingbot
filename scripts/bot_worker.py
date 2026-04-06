@@ -591,7 +591,15 @@ def fetch_mt5_snapshot_and_signal_and_maybe_trade():
 
     decision = signal.get("decision", "NO_TRADE")
     levels = signal.get("levels", {}) if isinstance(signal, dict) else {}
+    scores = signal.get("scores", {}) if isinstance(signal, dict) else {}
+    filters = signal.get("filters", {}) if isinstance(signal, dict) else {}
     candle_marker = levels.get("last_candle_time") or levels.get("last_close")
+
+    min_score_to_trade = int(filters.get("min_score_to_trade", 0) or 0)
+    buy_score = int(scores.get("buy_score", 0) or 0)
+    sell_score = int(scores.get("sell_score", 0) or 0)
+    near_entry_score = max(buy_score, sell_score)
+    near_entry_key = f"nearEntry:{candle_marker}:{strategy_mode}:{near_entry_score}"
 
     if not terminal.trade_allowed:
         trade_block_reason = trade_block_reason or "Trading not allowed in terminal"
@@ -634,6 +642,21 @@ def fetch_mt5_snapshot_and_signal_and_maybe_trade():
             append_log("trade", f"Executed {decision} demo order", trade_result)
         else:
             trade_block_reason = trade_result.get("error") or str(trade_result.get("result"))
+
+    recent_events = trade_state.get("recentEvents", {}) if isinstance(trade_state.get("recentEvents"), dict) else {}
+    recent_events = {k: v for k, v in recent_events.items() if isinstance(v, str)}
+    if decision == "NO_TRADE" and 2 <= near_entry_score <= 4 and near_entry_score < min_score_to_trade and near_entry_key not in recent_events:
+        append_log("near_entry", f"Near entry detected: score {near_entry_score}/{min_score_to_trade}", {
+            "strategyMode": strategy_mode,
+            "buyScore": buy_score,
+            "sellScore": sell_score,
+            "threshold": min_score_to_trade,
+            "bias": signal.get("bias"),
+            "reason": signal.get("reason"),
+            "candle": candle_marker,
+        })
+        recent_events[near_entry_key] = now_iso()
+    trade_state["recentEvents"] = dict(list(recent_events.items())[-80:])
 
     write_json(TRADE_STATE_PATH, trade_state)
 
