@@ -26,6 +26,8 @@ PARTIAL_R_MULTIPLIER = 1.5
 PARTIAL_CLOSE_FRACTION = 0.5
 TRAILING_START_R = 1.8
 TRAILING_DISTANCE_R = 0.8
+MAX_HOLD_BARS_DEFAULT = 999
+EXIT_ON_MOMENTUM_LOSS_DEFAULT = False
 NEWS_BLOCK_BEFORE_MIN = 10
 NEWS_BLOCK_AFTER_MIN = 10
 NEWS_SOFT_WARN_BEFORE_MIN = 30
@@ -120,9 +122,11 @@ def _extract_entry_plan(signal, decision, entry, point, execution_mode="aggressi
     retest_tolerance = float(levels.get("retest_tolerance") or atr_proxy * 0.18)
     signal_flags = signal.get("signals", {}) if isinstance(signal, dict) else {}
 
-    confidence_rr = {"low": 1.8, "medium": 2.2, "high": 2.8}
+    strategy_mode = signal.get("signalMode") or execution_meta.get("executionMode") or "atlas_aggressive_live"
+    flash_mode = strategy_mode == "flash_scalp"
+    confidence_rr = {"low": 1.0, "medium": 1.3, "high": 1.6} if flash_mode else {"low": 1.8, "medium": 2.2, "high": 2.8}
     conservative_rr = {"low": 1.6, "medium": 2.0, "high": 2.4}
-    rr_map = conservative_rr if execution_mode == "conservative" else confidence_rr
+    rr_map = conservative_rr if execution_mode == "conservative" and not flash_mode else confidence_rr
     rr = rr_map.get(confidence, RR_MULTIPLIER)
 
     if decision == "BUY":
@@ -158,6 +162,13 @@ def _extract_entry_plan(signal, decision, entry, point, execution_mode="aggressi
         "tp": float(tp),
         "risk": float(risk),
         "atr": atr_proxy,
+        "maxHoldBars": 2 if flash_mode else MAX_HOLD_BARS_DEFAULT,
+        "exitOnMomentumLoss": flash_mode,
+        "breakevenR": 0.5 if flash_mode else BREAKEVEN_R_MULTIPLIER,
+        "partialR": 0.8 if flash_mode else PARTIAL_R_MULTIPLIER,
+        "trailingStartR": 0.9 if flash_mode else TRAILING_START_R,
+        "trailingDistanceR": 0.35 if flash_mode else TRAILING_DISTANCE_R,
+        "partialCloseFraction": 0.6 if flash_mode else PARTIAL_CLOSE_FRACTION,
     }
 
 
@@ -327,12 +338,38 @@ def _modify_position_sl_tp(mt5_client, position, sl=None, tp=None):
     return {"ok": payload.get("retcode") == mt5_client.TRADE_RETCODE_DONE, "result": payload}
 
 
-def _partial_close_position(mt5_client, position, symbol_info):
+def _close_position(mt5_client, position, reason="manual_exit"):
+    tick = mt5_client.symbol_info_tick(position.symbol)
+    if tick is None:
+        return {"ok": False, "error": "Tick unavailable for close"}
+
+    request = {
+        "action": mt5_client.TRADE_ACTION_DEAL,
+        "symbol": position.symbol,
+        "volume": float(position.volume),
+        "type": mt5_client.ORDER_TYPE_SELL if position.type == mt5_client.POSITION_TYPE_BUY else mt5_client.ORDER_TYPE_BUY,
+        "position": position.ticket,
+        "price": float(tick.bid if position.type == mt5_client.POSITION_TYPE_BUY else tick.ask),
+        "deviation": 30,
+        "magic": MAGIC,
+        "comment": f"ATLAS {reason}",
+        "type_time": mt5_client.ORDER_TIME_GTC,
+        "type_filling": mt5_client.ORDER_FILLING_IOC,
+    }
+
+    result = mt5_client.order_send(request)
+    if result is None:
+        return {"ok": False, "error": "Close order_send returned None"}
+    payload = result._asdict()
+    return {"ok": payload.get("retcode") == mt5_client.TRADE_RETCODE_DONE, "result": payload}
+
+
+def _partial_close_position(mt5_client, position, symbol_info, close_fraction=PARTIAL_CLOSE_FRACTION):
     tick = mt5_client.symbol_info_tick(position.symbol)
     if tick is None:
         return {"ok": False, "error": "Tick unavailable for partial close"}
 
-    close_volume = _normalize_volume(symbol_info, float(position.volume) * PARTIAL_CLOSE_FRACTION)
+    close_volume = _normalize_volume(symbol_info, float(position.volume) * close_fraction)
     if close_volume >= float(position.volume):
         volume_min = float(getattr(symbol_info, "volume_min", 0.01) or 0.01)
         close_volume = max(volume_min, round(float(position.volume) - volume_min, 2))
@@ -391,28 +428,80 @@ def manage_open_positions(mt5_client, positions, trade_state, symbol_info_by_nam
             "trailingActive": False,
             "initialVolume": float(position.volume),
             "direction": "BUY" if position.type == mt5_client.POSITION_TYPE_BUY else "SELL",
+            "openedAt": now_iso(),
+            "openedBarTime": None,
+            "maxHoldBars": MAX_HOLD_BARS_DEFAULT,
+            "exitOnMomentumLoss": EXIT_ON_MOMENTUM_LOSS_DEFAULT,
+            "breakevenR": BREAKEVEN_R_MULTIPLIER,
+            "partialR": PARTIAL_R_MULTIPLIER,
+            "trailingStartR": TRAILING_START_R,
+            "trailingDistanceR": TRAILING_DISTANCE_R,
+            "partialCloseFraction": PARTIAL_CLOSE_FRACTION,
         })
 
         entry_price = float(position.price_open)
         sl = float(position.sl or 0.0)
         tp = float(position.tp or 0.0)
 
+        if not state.get("openedBarTime"):
+            state["openedBarTime"] = int(getattr(position, "time", 0) or 0)
+
         if position.type == mt5_client.POSITION_TYPE_BUY:
             current_price = float(current.bid)
             risk = max(entry_price - sl, point)
             profit_distance = current_price - entry_price
             breakeven_sl = entry_price + point * 80
-            trailing_sl = current_price - risk * TRAILING_DISTANCE_R
+            trailing_sl = current_price - risk * float(state.get("trailingDistanceR", TRAILING_DISTANCE_R))
             better_trailing = trailing_sl > sl + point * 30
         else:
             current_price = float(current.ask)
             risk = max(sl - entry_price, point)
             profit_distance = entry_price - current_price
             breakeven_sl = entry_price - point * 80
-            trailing_sl = current_price + risk * TRAILING_DISTANCE_R
+            trailing_sl = current_price + risk * float(state.get("trailingDistanceR", TRAILING_DISTANCE_R))
             better_trailing = trailing_sl < sl - point * 30
 
-        if not state.get("breakevenDone") and profit_distance >= risk * BREAKEVEN_R_MULTIPLIER:
+        hold_minutes = max(0.0, (time.time() - float(getattr(position, "time", time.time()) or time.time())) / 60.0)
+        max_hold_bars = int(state.get("maxHoldBars", MAX_HOLD_BARS_DEFAULT) or MAX_HOLD_BARS_DEFAULT)
+        if max_hold_bars <= 2 and hold_minutes >= 10:
+            close_result = _close_position(mt5_client, position, reason="time_exit")
+            if close_result.get("ok"):
+                management_events.append({
+                    "ticket": position.ticket,
+                    "action": "time_exit",
+                    "result": close_result,
+                })
+                append_log("manage", f"Time exit executed for ticket {position.ticket}", close_result)
+                managed_positions.pop(position_key, None)
+                continue
+
+        momentum_exit_enabled = bool(state.get("exitOnMomentumLoss", False))
+        tick_open = float(getattr(position, "price_open", entry_price))
+        if momentum_exit_enabled and profit_distance < risk * 0.3:
+            if position.type == mt5_client.POSITION_TYPE_BUY and current_price <= tick_open + point * 20:
+                close_result = _close_position(mt5_client, position, reason="momentum_exit")
+                if close_result.get("ok"):
+                    management_events.append({
+                        "ticket": position.ticket,
+                        "action": "momentum_exit",
+                        "result": close_result,
+                    })
+                    append_log("manage", f"Momentum exit executed for ticket {position.ticket}", close_result)
+                    managed_positions.pop(position_key, None)
+                    continue
+            elif position.type != mt5_client.POSITION_TYPE_BUY and current_price >= tick_open - point * 20:
+                close_result = _close_position(mt5_client, position, reason="momentum_exit")
+                if close_result.get("ok"):
+                    management_events.append({
+                        "ticket": position.ticket,
+                        "action": "momentum_exit",
+                        "result": close_result,
+                    })
+                    append_log("manage", f"Momentum exit executed for ticket {position.ticket}", close_result)
+                    managed_positions.pop(position_key, None)
+                    continue
+
+        if not state.get("breakevenDone") and profit_distance >= risk * float(state.get("breakevenR", BREAKEVEN_R_MULTIPLIER)):
             modify_result = _modify_position_sl_tp(mt5_client, position, sl=breakeven_sl, tp=tp)
             if modify_result.get("ok"):
                 state["breakevenDone"] = True
@@ -424,8 +513,8 @@ def manage_open_positions(mt5_client, positions, trade_state, symbol_info_by_nam
                 append_log("manage", f"Moved ticket {position.ticket} to breakeven", modify_result)
                 sl = breakeven_sl
 
-        if not state.get("partialDone") and profit_distance >= risk * PARTIAL_R_MULTIPLIER:
-            partial_result = _partial_close_position(mt5_client, position, symbol_info)
+        if not state.get("partialDone") and profit_distance >= risk * float(state.get("partialR", PARTIAL_R_MULTIPLIER)):
+            partial_result = _partial_close_position(mt5_client, position, symbol_info, close_fraction=float(state.get("partialCloseFraction", PARTIAL_CLOSE_FRACTION)))
             if partial_result.get("ok"):
                 state["partialDone"] = True
                 management_events.append({
@@ -435,7 +524,7 @@ def manage_open_positions(mt5_client, positions, trade_state, symbol_info_by_nam
                 })
                 append_log("manage", f"Partial close executed for ticket {position.ticket}", partial_result)
 
-        if profit_distance >= risk * TRAILING_START_R and better_trailing:
+        if profit_distance >= risk * float(state.get("trailingStartR", TRAILING_START_R)) and better_trailing:
             trail_result = _modify_position_sl_tp(mt5_client, position, sl=trailing_sl, tp=tp)
             if trail_result.get("ok"):
                 state["trailingActive"] = True
@@ -518,6 +607,28 @@ def fetch_mt5_snapshot_and_signal_and_maybe_trade():
         trade_result = place_market_order(mt5, symbol_name, decision, signal, symbol_info)
         if trade_result.get("ok"):
             trade_state["lastTradeCandleTime"] = candle_marker
+            order_payload = trade_result.get("result") or {}
+            order_id = order_payload.get("order") or order_payload.get("deal")
+            if order_id:
+                managed_positions = trade_state.get("managedPositions", {}) if isinstance(trade_state.get("managedPositions"), dict) else {}
+                managed_positions[str(order_id)] = {
+                    "breakevenDone": False,
+                    "partialDone": False,
+                    "trailingActive": False,
+                    "initialVolume": float(trade_result.get("request", {}).get("volume") or LOT_SIZE),
+                    "direction": decision,
+                    "openedAt": now_iso(),
+                    "openedBarTime": int(symbol.time or 0) if symbol is not None else None,
+                    "maxHoldBars": int(trade_result.get("plan", {}).get("maxHoldBars", MAX_HOLD_BARS_DEFAULT)),
+                    "exitOnMomentumLoss": bool(trade_result.get("plan", {}).get("exitOnMomentumLoss", False)),
+                    "breakevenR": float(trade_result.get("plan", {}).get("breakevenR", BREAKEVEN_R_MULTIPLIER)),
+                    "partialR": float(trade_result.get("plan", {}).get("partialR", PARTIAL_R_MULTIPLIER)),
+                    "trailingStartR": float(trade_result.get("plan", {}).get("trailingStartR", TRAILING_START_R)),
+                    "trailingDistanceR": float(trade_result.get("plan", {}).get("trailingDistanceR", TRAILING_DISTANCE_R)),
+                    "partialCloseFraction": float(trade_result.get("plan", {}).get("partialCloseFraction", PARTIAL_CLOSE_FRACTION)),
+                    "signalMode": signal.get("signalMode"),
+                }
+                trade_state["managedPositions"] = managed_positions
             append_log("trade", f"Executed {decision} demo order", trade_result)
         else:
             trade_block_reason = trade_result.get("error") or str(trade_result.get("result"))
