@@ -95,6 +95,15 @@ PRESETS = {
         "M1_CONFIRM_BREAK_BUFFER": 0.03,
         "ALLOW_LOW_CONFIDENCE": False,
     },
+    "atlas_aggressive_live": {
+        "MIN_SCORE_TO_TRADE": 6,
+        "MAX_SPREAD_POINTS": 430,
+        "MIN_BODY_TO_RANGE": 0.29,
+        "DEFAULT_SPREAD_POINTS": 385,
+        "M1_CONFIRM_BREAK_BUFFER": -0.01,
+        "ALLOW_LOW_CONFIDENCE": False,
+        "TRAILING_START_R": 1.8,
+    },
 }
 
 
