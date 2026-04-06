@@ -1,0 +1,7 @@
+{
+  "running": false,
+  "mode": "demo-live",
+  "strategyMode": "atlas_tuned_v1",
+  "fallbackStrategyMode": "conservative",
+  "updatedAt": "2026-04-06T14:57:00.000Z"
+}
