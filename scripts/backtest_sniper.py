@@ -24,6 +24,8 @@ BASE_CONFIG = {
     "PARTIAL_CLOSE_FRACTION": 0.5,
     "TRAILING_START_R": 1.8,
     "TRAILING_DISTANCE_R": 0.8,
+    "MAX_HOLD_BARS": 999,
+    "EXIT_ON_MOMENTUM_LOSS": False,
     "DEFAULT_SPREAD_POINTS": 380,
     "M1_CONFIRM_BREAK_BUFFER": 0.0,
     "ALLOW_LOW_CONFIDENCE": True,
@@ -133,6 +135,8 @@ PRESETS = {
         "PARTIAL_CLOSE_FRACTION": 0.6,
         "TRAILING_START_R": 0.9,
         "TRAILING_DISTANCE_R": 0.35,
+        "MAX_HOLD_BARS": 2,
+        "EXIT_ON_MOMENTUM_LOSS": True,
     },
 }
 
@@ -148,6 +152,7 @@ class Position:
     confidence: str
     opened_at: int
     setup_type: str
+    opened_index: int = 0
     breakeven_done: bool = False
     partial_done: bool = False
     trailing_active: bool = False
@@ -510,11 +515,23 @@ def extract_entry_plan(signal, decision, entry, point, config):
     return {"setupType": setup_type, "confidence": confidence, "rr": rr, "sl": sl, "tp": tp, "risk": risk}
 
 
-def manage_position(position, candle, point, config):
+def manage_position(position, candle, point, config, current_index=None):
     if position.closed:
         return []
 
     events = []
+    if current_index is not None and (current_index - position.opened_index) >= int(config.get("MAX_HOLD_BARS", 999)):
+        remaining = 1.0 - (config["PARTIAL_CLOSE_FRACTION"] if position.partial_done else 0.0)
+        if position.direction == "BUY":
+            position.realized_r += remaining * ((candle["close"] - position.entry) / position.risk)
+        else:
+            position.realized_r += remaining * ((position.entry - candle["close"]) / position.risk)
+        position.closed = True
+        position.closed_reason = "time_exit"
+        position.close_price = candle["close"]
+        position.close_time = candle["time"]
+        return ["time_exit"]
+
     if position.direction == "BUY":
         high = candle["high"]
         low = candle["low"]
@@ -537,7 +554,14 @@ def manage_position(position, candle, point, config):
                 position.trailing_active = True
                 events.append("trailing_stop")
 
-        if low <= position.sl:
+        if config.get("EXIT_ON_MOMENTUM_LOSS") and candle["close"] < candle["open"] and profit_distance < position.risk * 0.3:
+            remaining = 1.0 - (config["PARTIAL_CLOSE_FRACTION"] if position.partial_done else 0.0)
+            position.realized_r += remaining * ((candle["close"] - position.entry) / position.risk)
+            position.closed = True
+            position.closed_reason = "momentum_exit"
+            position.close_price = candle["close"]
+            position.close_time = candle["time"]
+        elif low <= position.sl:
             remaining = 1.0 - (config["PARTIAL_CLOSE_FRACTION"] if position.partial_done else 0.0)
             position.realized_r += remaining * ((position.sl - position.entry) / position.risk)
             position.closed = True
@@ -573,7 +597,14 @@ def manage_position(position, candle, point, config):
                 position.trailing_active = True
                 events.append("trailing_stop")
 
-        if high >= position.sl:
+        if config.get("EXIT_ON_MOMENTUM_LOSS") and candle["close"] > candle["open"] and profit_distance < position.risk * 0.3:
+            remaining = 1.0 - (config["PARTIAL_CLOSE_FRACTION"] if position.partial_done else 0.0)
+            position.realized_r += remaining * ((position.entry - candle["close"]) / position.risk)
+            position.closed = True
+            position.closed_reason = "momentum_exit"
+            position.close_price = candle["close"]
+            position.close_time = candle["time"]
+        elif high >= position.sl:
             remaining = 1.0 - (config["PARTIAL_CLOSE_FRACTION"] if position.partial_done else 0.0)
             position.realized_r += remaining * ((position.entry - position.sl) / position.risk)
             position.closed = True
@@ -634,7 +665,7 @@ def run_backtest(symbol_name, preset_name="balanced", lookback_m5=500):
             continue
 
         if current_position and not current_position.closed:
-            manage_position(current_position, m5[i], point, config)
+            manage_position(current_position, m5[i], point, config, current_index=i)
             if current_position.closed:
                 trades.append(asdict(current_position))
                 current_position = None
@@ -655,6 +686,7 @@ def run_backtest(symbol_name, preset_name="balanced", lookback_m5=500):
                 confidence=plan["confidence"],
                 opened_at=current_time,
                 setup_type=plan["setupType"],
+                opened_index=i,
             )
 
     if current_position and not current_position.closed:
