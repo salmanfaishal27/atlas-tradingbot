@@ -42,18 +42,18 @@ PRESETS = {
     "atlas_aggressive_live": {
         "scalp_session_start_utc": 6,
         "scalp_session_end_utc": 20,
-        "max_spread_points": 460,
-        "min_atr_points": 1600,
-        "max_atr_points": 18500,
-        "min_body_to_range": 0.22,
+        "max_spread_points": 430,
+        "min_atr_points": 1800,
+        "max_atr_points": 18000,
+        "min_body_to_range": 0.30,
         "lookback_sweep_bars": 5,
-        "breakout_lookback_bars": 9,
-        "retest_tolerance_atr": 0.24,
-        "min_score_to_trade": 3,
-        "m1_confirm_break_buffer_points": -22,
-        "allow_low_confidence": True,
+        "breakout_lookback_bars": 10,
+        "retest_tolerance_atr": 0.22,
+        "min_score_to_trade": 5,
+        "m1_confirm_break_buffer_points": -12,
+        "allow_low_confidence": False,
         "continuation_bonus": 2,
-        "breakout_bonus": 2,
+        "breakout_bonus": 1,
         "retest_bonus": 1,
         "rejection_penalty": 0,
     },
@@ -93,6 +93,45 @@ PRESETS = {
         "retest_bonus": 1,
         "rejection_penalty": 0,
     },
+    "atlas_hybrid_guarded": {
+        "scalp_session_start_utc": 6,
+        "scalp_session_end_utc": 20,
+        "max_spread_points": 425,
+        "min_atr_points": 1800,
+        "max_atr_points": 18000,
+        "min_body_to_range": 0.29,
+        "lookback_sweep_bars": 5,
+        "breakout_lookback_bars": 10,
+        "retest_tolerance_atr": 0.22,
+        "min_score_to_trade": 5,
+        "m1_confirm_break_buffer_points": -10,
+        "allow_low_confidence": False,
+        "continuation_bonus": 2,
+        "breakout_bonus": 1,
+        "retest_bonus": 1,
+        "rejection_penalty": 0,
+        "require_trend_alignment": True,
+    },
+    "khansaab_sniper_v1": {
+        "scalp_session_start_utc": 6,
+        "scalp_session_end_utc": 20,
+        "max_spread_points": 430,
+        "min_atr_points": 1700,
+        "max_atr_points": 20000,
+        "min_body_to_range": 0.28,
+        "lookback_sweep_bars": 5,
+        "breakout_lookback_bars": 10,
+        "retest_tolerance_atr": 0.22,
+        "min_score_to_trade": 60,
+        "m1_confirm_break_buffer_points": -5,
+        "allow_low_confidence": False,
+        "continuation_bonus": 2,
+        "breakout_bonus": 1,
+        "retest_bonus": 1,
+        "rejection_penalty": 0,
+        "require_trend_alignment": True,
+        "use_khansaab_model": True,
+    },
 }
 
 DEFAULT_SIGNAL_MODE = "aggressive"
@@ -107,6 +146,69 @@ def ema(values, period):
     for value in values[1:]:
         ema_value = value * k + ema_value * (1 - k)
     return ema_value
+
+
+def rsi(values, period=14):
+    if len(values) <= period:
+        return None
+    gains = []
+    losses = []
+    for i in range(1, period + 1):
+        delta = values[i] - values[i - 1]
+        gains.append(max(delta, 0))
+        losses.append(max(-delta, 0))
+    avg_gain = sum(gains) / period
+    avg_loss = sum(losses) / period
+    for i in range(period + 1, len(values)):
+        delta = values[i] - values[i - 1]
+        gain = max(delta, 0)
+        loss = max(-delta, 0)
+        avg_gain = ((avg_gain * (period - 1)) + gain) / period
+        avg_loss = ((avg_loss * (period - 1)) + loss) / period
+    if avg_loss == 0:
+        return 100.0
+    rs = avg_gain / avg_loss
+    return 100 - (100 / (1 + rs))
+
+
+def _vwap(candles):
+    if not candles:
+        return None
+    cumulative_pv = 0.0
+    cumulative_v = 0.0
+    for candle in candles:
+        typical = (candle["high"] + candle["low"] + candle["close"]) / 3.0
+        volume = float(candle.get("tick_volume") or candle.get("volume") or 1.0)
+        cumulative_pv += typical * volume
+        cumulative_v += volume
+    if cumulative_v <= 0:
+        return candles[-1]["close"]
+    return cumulative_pv / cumulative_v
+
+
+def _adx_proxy(candles, period=14):
+    if len(candles) < period + 2:
+        return None
+    moves = []
+    for i in range(1, len(candles)):
+        up_move = candles[i]["high"] - candles[i - 1]["high"]
+        down_move = candles[i - 1]["low"] - candles[i]["low"]
+        tr = max(
+            candles[i]["high"] - candles[i]["low"],
+            abs(candles[i]["high"] - candles[i - 1]["close"]),
+            abs(candles[i]["low"] - candles[i - 1]["close"]),
+        )
+        moves.append((max(up_move, 0.0), max(down_move, 0.0), tr))
+    window = moves[-period:]
+    tr_sum = sum(item[2] for item in window)
+    if tr_sum <= 0:
+        return 0.0
+    plus_di = 100.0 * (sum(item[0] for item in window) / tr_sum)
+    minus_di = 100.0 * (sum(item[1] for item in window) / tr_sum)
+    denom = plus_di + minus_di
+    if denom <= 0:
+        return 0.0
+    return abs(plus_di - minus_di) / denom * 100.0
 
 
 def _candle_to_dict(row):
@@ -182,6 +284,155 @@ def _evaluate_with_preset(mt5, symbol_name, mode_name):
     m1_closes = [r["close"] for r in m1]
     m5_closes = [r["close"] for r in m5]
     m15_closes = [r["close"] for r in m15]
+
+    if config.get("use_khansaab_model"):
+        ema9 = ema(m5_closes[-60:], 9)
+        ema21 = ema(m5_closes[-60:], 21)
+        ema9_prev = ema(m5_closes[-61:-1], 9) if len(m5_closes) >= 61 else ema9
+        ema21_prev = ema(m5_closes[-61:-1], 21) if len(m5_closes) >= 61 else ema21
+        ema9_m15 = ema(m15_closes[-60:], 9)
+        ema21_m15 = ema(m15_closes[-60:], 21)
+        rsi_m5 = rsi(m5_closes[-30:], 14)
+        rsi_m1 = rsi(m1_closes[-30:], 14)
+        macd_fast = ema(m5_closes[-50:], 12)
+        macd_slow = ema(m5_closes[-50:], 26)
+        macd_hist = (macd_fast - macd_slow) if macd_fast is not None and macd_slow is not None else 0.0
+        vwap_value = _vwap(m5[-30:])
+        adx_strength = _adx_proxy(m5[-20:], 14) or 0.0
+
+        last_closed = m5[-2]
+        prev_closed = m5[-3]
+        body_ratio = _body(last_closed) / _range(last_closed)
+        m5_atr = mean([r["high"] - r["low"] for r in m5[-15:]])
+        atr_points = float(m5_atr / point)
+        in_session, session_dt = _in_scalp_session(last_closed["time"], config)
+        spread_ok = spread_points <= config["max_spread_points"]
+        volatility_ok = config["min_atr_points"] <= atr_points <= config["max_atr_points"]
+
+        bullish_trend = bool(ema9 and ema21 and ema9 > ema21 and ema9_m15 and ema21_m15 and ema9_m15 >= ema21_m15)
+        bearish_trend = bool(ema9 and ema21 and ema9 < ema21 and ema9_m15 and ema21_m15 and ema9_m15 <= ema21_m15)
+        bullish_cross = bool(ema9_prev and ema21_prev and ema9_prev <= ema21_prev and ema9 and ema21 and ema9 > ema21)
+        bearish_cross = bool(ema9_prev and ema21_prev and ema9_prev >= ema21_prev and ema9 and ema21 and ema9 < ema21)
+        bullish_vwap = bool(vwap_value is not None and last_closed["close"] > vwap_value)
+        bearish_vwap = bool(vwap_value is not None and last_closed["close"] < vwap_value)
+        bullish_macd = macd_hist > 0
+        bearish_macd = macd_hist < 0
+        bullish_rsi = (rsi_m5 or 0) >= 55 and (rsi_m1 or 0) >= 52
+        bearish_rsi = (rsi_m5 or 100) <= 45 and (rsi_m1 or 100) <= 48
+        adx_ok = adx_strength >= 18
+        retest_buy = bool(bullish_trend and ema9 and ema21 and last_closed["low"] <= max(ema9, ema21) and last_closed["close"] > ema9 and last_closed["close"] > last_closed["open"])
+        retest_sell = bool(bearish_trend and ema9 and ema21 and last_closed["high"] >= min(ema9, ema21) and last_closed["close"] < ema9 and last_closed["close"] < last_closed["open"])
+        momentum_buy = bool(last_closed["close"] > prev_closed["high"] and body_ratio >= config["min_body_to_range"])
+        momentum_sell = bool(last_closed["close"] < prev_closed["low"] and body_ratio >= config["min_body_to_range"])
+
+        buy_score = 0
+        sell_score = 0
+        if bullish_trend:
+            buy_score += 20
+        if bearish_trend:
+            sell_score += 20
+        if bullish_cross:
+            buy_score += 15
+        if bearish_cross:
+            sell_score += 15
+        if bullish_vwap:
+            buy_score += 10
+        if bearish_vwap:
+            sell_score += 10
+        if bullish_rsi:
+            buy_score += 10
+        if bearish_rsi:
+            sell_score += 10
+        if bullish_macd:
+            buy_score += 10
+        if bearish_macd:
+            sell_score += 10
+        if adx_ok:
+            if bullish_trend:
+                buy_score += 10
+            if bearish_trend:
+                sell_score += 10
+        if momentum_buy:
+            buy_score += 15
+        if momentum_sell:
+            sell_score += 15
+        if retest_buy:
+            buy_score += 10
+        if retest_sell:
+            sell_score += 10
+        if not in_session:
+            buy_score -= 20
+            sell_score -= 20
+        if not spread_ok:
+            buy_score -= 15
+            sell_score -= 15
+        if not volatility_ok:
+            buy_score -= 10
+            sell_score -= 10
+
+        confidence = "high" if max(buy_score, sell_score) >= 80 else "medium" if max(buy_score, sell_score) >= 65 else "low"
+        buy_signal = buy_score >= config["min_score_to_trade"] and buy_score > sell_score
+        sell_signal = sell_score >= config["min_score_to_trade"] and sell_score > buy_score
+        if not config.get("allow_low_confidence", True):
+            if buy_signal and confidence == "low":
+                buy_signal = False
+            if sell_signal and confidence == "low":
+                sell_signal = False
+
+        return {
+            "ok": True,
+            "symbol": symbol_name,
+            "tick": {
+                "bid": float(getattr(tick, "bid", 0.0) or 0.0),
+                "ask": float(getattr(tick, "ask", 0.0) or 0.0),
+                "spread_points": spread_points,
+            },
+            "strategy": "Sniper KhanSaab v1",
+            "signalMode": mode_name,
+            "bias": "bullish" if bullish_trend else "bearish" if bearish_trend else "neutral",
+            "session": {"utc_hour": session_dt.hour, "in_scalp_session": in_session},
+            "filters": {
+                "spread_ok": spread_ok,
+                "volatility_ok": volatility_ok,
+                "atr_points": atr_points,
+                "body_ratio": body_ratio,
+                "min_score_to_trade": config["min_score_to_trade"],
+            },
+            "signals": {
+                "buy": buy_signal,
+                "sell": sell_signal,
+                "bullish_rejection": False,
+                "bearish_rejection": False,
+                "bullish_breakout": momentum_buy or bullish_cross,
+                "bearish_breakout": momentum_sell or bearish_cross,
+                "bullish_retest": retest_buy,
+                "bearish_retest": retest_sell,
+                "m1_bullish_confirm": bullish_rsi,
+                "m1_bearish_confirm": bearish_rsi,
+                "continuation_up": bullish_macd,
+                "continuation_down": bearish_macd,
+                "bullish_bias": bullish_trend,
+                "bearish_bias": bearish_trend,
+            },
+            "scores": {"buy_score": buy_score, "sell_score": sell_score, "confidence": confidence},
+            "levels": {
+                "recent_sweep_low": float(min(r["low"] for r in m5[-8:-2])),
+                "recent_sweep_high": float(max(r["high"] for r in m5[-8:-2])),
+                "breakout_high": float(max(r["high"] for r in m5[-12:-2])),
+                "breakout_low": float(min(r["low"] for r in m5[-12:-2])),
+                "last_open": float(last_closed["open"]),
+                "last_high": float(last_closed["high"]),
+                "last_low": float(last_closed["low"]),
+                "last_close": float(last_closed["close"]),
+                "prev_close": float(prev_closed["close"]),
+                "atr_proxy": float(m5_atr),
+                "point": point,
+                "retest_tolerance": float(m5_atr * config["retest_tolerance_atr"]),
+                "last_candle_time": int(last_closed["time"]),
+            },
+            "decision": "BUY" if buy_signal else "SELL" if sell_signal else "NO_TRADE",
+            "reason": f"KhanSaab v1 {'BUY' if buy_signal else 'SELL' if sell_signal else 'NO_TRADE'} bull={buy_score} bear={sell_score}",
+        }
 
     fast_ema_m5 = ema(m5_closes[-50:], 9)
     slow_ema_m5 = ema(m5_closes[-50:], 21)
@@ -316,6 +567,12 @@ def _evaluate_with_preset(mt5, symbol_name, mode_name):
 
     buy_signal = buy_score >= config["min_score_to_trade"] and buy_score > sell_score
     sell_signal = sell_score >= config["min_score_to_trade"] and sell_score > buy_score
+
+    if config.get("require_trend_alignment", False):
+        if buy_signal and not (bullish_bias and (bullish_breakout or bullish_retest)):
+            buy_signal = False
+        if sell_signal and not (bearish_bias and (bearish_breakout or bearish_retest)):
+            sell_signal = False
 
     if not config["allow_low_confidence"]:
         if buy_signal and _score_to_confidence(buy_score) == "low":

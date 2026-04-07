@@ -28,6 +28,9 @@ TRAILING_START_R = 1.8
 TRAILING_DISTANCE_R = 0.8
 MAX_HOLD_BARS_DEFAULT = 999
 EXIT_ON_MOMENTUM_LOSS_DEFAULT = False
+MIN_HOLD_SECONDS_DEFAULT = 120
+MOMENTUM_EXIT_MIN_R = 0.35
+MOMENTUM_EXIT_GRACE_POINTS = 450
 NEWS_BLOCK_BEFORE_MIN = 10
 NEWS_BLOCK_AFTER_MIN = 10
 NEWS_SOFT_WARN_BEFORE_MIN = 30
@@ -108,6 +111,50 @@ def _normalize_volume(symbol_info, requested_volume):
     return round(normalized, 2)
 
 
+def _result_payload(result):
+    if result is None:
+        return None
+    try:
+        payload = result._asdict()
+    except Exception:
+        payload = {"raw": str(result)}
+    request = payload.get("request")
+    if request is not None:
+        try:
+            payload["request"] = request._asdict()
+        except Exception:
+            payload["request"] = str(request)
+    return payload
+
+
+def _last_error_payload(mt5_client):
+    try:
+        err = mt5_client.last_error()
+        if isinstance(err, tuple):
+            return {"code": err[0], "message": err[1]}
+        return {"raw": err}
+    except Exception as exc:
+        return {"message": f"failed to read last_error: {exc}"}
+
+
+def _pick_filling_mode(mt5_client, symbol_info):
+    preferred = []
+    filling_mode = getattr(symbol_info, "filling_mode", None)
+    if filling_mode is not None:
+        preferred.append(int(filling_mode))
+
+    for attr in ["ORDER_FILLING_IOC", "ORDER_FILLING_FOK", "ORDER_FILLING_RETURN"]:
+        value = getattr(mt5_client, attr, None)
+        if value is not None:
+            preferred.append(int(value))
+
+    seen = []
+    for value in preferred:
+        if value not in seen:
+            seen.append(value)
+    return seen or [0]
+
+
 def _extract_entry_plan(signal, decision, entry, point, execution_mode="aggressive"):
     levels = signal.get("levels", {}) if isinstance(signal, dict) else {}
     scores = signal.get("scores", {}) if isinstance(signal, dict) else {}
@@ -122,10 +169,12 @@ def _extract_entry_plan(signal, decision, entry, point, execution_mode="aggressi
     retest_tolerance = float(levels.get("retest_tolerance") or atr_proxy * 0.18)
     signal_flags = signal.get("signals", {}) if isinstance(signal, dict) else {}
 
-    strategy_mode = signal.get("signalMode") or execution_meta.get("executionMode") or "atlas_aggressive_live"
-    fast_mode = strategy_mode in {"flash_scalp", "atlas_aggressive_live"}
+    strategy_mode = signal.get("signalMode") or "atlas_aggressive_live"
+    hybrid_mode = strategy_mode == "atlas_hybrid_guarded"
+    khansaab_mode = strategy_mode == "khansaab_sniper_v1"
+    fast_mode = strategy_mode in {"flash_scalp", "atlas_aggressive_live", "atlas_hybrid_guarded", "khansaab_sniper_v1"}
     flash_mode = strategy_mode == "flash_scalp"
-    confidence_rr = {"low": 1.0, "medium": 1.3, "high": 1.6} if flash_mode else ({"low": 1.3, "medium": 1.7, "high": 2.1} if strategy_mode == "atlas_aggressive_live" else {"low": 1.8, "medium": 2.2, "high": 2.8})
+    confidence_rr = {"low": 1.0, "medium": 1.3, "high": 1.6} if flash_mode else ({"low": 1.3, "medium": 1.7, "high": 2.1} if khansaab_mode else ({"low": 1.35, "medium": 1.75, "high": 2.15} if hybrid_mode else ({"low": 1.3, "medium": 1.7, "high": 2.1} if strategy_mode == "atlas_aggressive_live" else {"low": 1.8, "medium": 2.2, "high": 2.8})))
     conservative_rr = {"low": 1.6, "medium": 2.0, "high": 2.4}
     rr_map = conservative_rr if execution_mode == "conservative" and not fast_mode else confidence_rr
     rr = rr_map.get(confidence, RR_MULTIPLIER)
@@ -163,13 +212,16 @@ def _extract_entry_plan(signal, decision, entry, point, execution_mode="aggressi
         "tp": float(tp),
         "risk": float(risk),
         "atr": atr_proxy,
-        "maxHoldBars": 2 if flash_mode else (4 if strategy_mode == "atlas_aggressive_live" else MAX_HOLD_BARS_DEFAULT),
+        "maxHoldBars": 2 if flash_mode else (4 if strategy_mode in {"atlas_aggressive_live", "atlas_hybrid_guarded", "khansaab_sniper_v1"} else MAX_HOLD_BARS_DEFAULT),
         "exitOnMomentumLoss": fast_mode,
-        "breakevenR": 0.5 if flash_mode else (0.8 if strategy_mode == "atlas_aggressive_live" else BREAKEVEN_R_MULTIPLIER),
-        "partialR": 0.8 if flash_mode else (1.1 if strategy_mode == "atlas_aggressive_live" else PARTIAL_R_MULTIPLIER),
-        "trailingStartR": 0.9 if flash_mode else (1.2 if strategy_mode == "atlas_aggressive_live" else TRAILING_START_R),
-        "trailingDistanceR": 0.35 if flash_mode else (0.5 if strategy_mode == "atlas_aggressive_live" else TRAILING_DISTANCE_R),
-        "partialCloseFraction": 0.6 if flash_mode else (0.5 if strategy_mode == "atlas_aggressive_live" else PARTIAL_CLOSE_FRACTION),
+        "breakevenR": 0.5 if flash_mode else (0.8 if khansaab_mode else (0.75 if hybrid_mode else (0.8 if strategy_mode == "atlas_aggressive_live" else BREAKEVEN_R_MULTIPLIER))),
+        "partialR": 0.8 if flash_mode else (1.0 if strategy_mode in {"atlas_hybrid_guarded", "khansaab_sniper_v1"} else (1.1 if strategy_mode == "atlas_aggressive_live" else PARTIAL_R_MULTIPLIER)),
+        "trailingStartR": 0.9 if flash_mode else (1.2 if strategy_mode in {"atlas_aggressive_live", "atlas_hybrid_guarded", "khansaab_sniper_v1"} else TRAILING_START_R),
+        "trailingDistanceR": 0.35 if flash_mode else (0.45 if khansaab_mode else (0.5 if strategy_mode in {"atlas_aggressive_live", "atlas_hybrid_guarded"} else TRAILING_DISTANCE_R)),
+        "partialCloseFraction": 0.6 if flash_mode else (0.5 if strategy_mode in {"atlas_aggressive_live", "atlas_hybrid_guarded", "khansaab_sniper_v1"} else PARTIAL_CLOSE_FRACTION),
+        "minHoldSeconds": 150 if flash_mode else (180 if strategy_mode in {"atlas_aggressive_live", "atlas_hybrid_guarded", "khansaab_sniper_v1"} else MIN_HOLD_SECONDS_DEFAULT),
+        "momentumExitMinR": 0.55 if flash_mode else (0.8 if khansaab_mode else (0.7 if hybrid_mode else (0.75 if strategy_mode == "atlas_aggressive_live" else MOMENTUM_EXIT_MIN_R))),
+        "momentumExitGracePoints": 650 if flash_mode else (1100 if khansaab_mode else (950 if hybrid_mode else (900 if strategy_mode == "atlas_aggressive_live" else MOMENTUM_EXIT_GRACE_POINTS))),
     }
 
 
@@ -277,9 +329,17 @@ def _resolve_strategy_modes(state_snapshot):
 
 
 def place_market_order(mt5_client, symbol_name, decision, signal, symbol_info):
+    if not getattr(symbol_info, "visible", False):
+        mt5_client.symbol_select(symbol_name, True)
+        symbol_info = mt5_client.symbol_info(symbol_name) or symbol_info
+
+    trade_mode = getattr(symbol_info, "trade_mode", None)
+    if trade_mode is not None and hasattr(mt5_client, "SYMBOL_TRADE_MODE_DISABLED") and trade_mode == mt5_client.SYMBOL_TRADE_MODE_DISABLED:
+        return {"ok": False, "error": "Symbol trade mode is disabled", "last_error": _last_error_payload(mt5_client)}
+
     tick = mt5_client.symbol_info_tick(symbol_name)
     if tick is None:
-        return {"ok": False, "error": "Tick unavailable for order placement"}
+        return {"ok": False, "error": "Tick unavailable for order placement", "last_error": _last_error_payload(mt5_client)}
 
     point = float(getattr(symbol_info, "point", 0.001) or 0.001)
     entry = float(tick.ask) if decision == "BUY" else float(tick.bid)
@@ -294,7 +354,7 @@ def place_market_order(mt5_client, symbol_name, decision, signal, symbol_info):
     volume = _normalize_volume(symbol_info, requested_volume)
     order_type = mt5_client.ORDER_TYPE_BUY if decision == "BUY" else mt5_client.ORDER_TYPE_SELL
 
-    request = {
+    base_request = {
         "action": mt5_client.TRADE_ACTION_DEAL,
         "symbol": symbol_name,
         "volume": volume,
@@ -304,21 +364,87 @@ def place_market_order(mt5_client, symbol_name, decision, signal, symbol_info):
         "tp": entry_plan["tp"],
         "deviation": 30,
         "magic": MAGIC,
-        "comment": f"ATLAS {decision} sniper {execution_mode} {entry_plan['setupType']}",
+        "comment": f"ATLAS {decision}",
         "type_time": mt5_client.ORDER_TIME_GTC,
-        "type_filling": mt5_client.ORDER_FILLING_IOC,
     }
 
-    result = mt5_client.order_send(request)
-    if result is None:
-        return {"ok": False, "error": "order_send returned None"}
+    filling_attempts = []
+    for filling_mode in _pick_filling_mode(mt5_client, symbol_info):
+        request = dict(base_request)
+        request["type_filling"] = filling_mode
 
-    payload = result._asdict()
+        check = mt5_client.order_check(request)
+        check_payload = _result_payload(check)
+        if check is None:
+            filling_attempts.append({
+                "type_filling": filling_mode,
+                "stage": "check",
+                "ok": False,
+                "error": "order_check returned None",
+                "last_error": _last_error_payload(mt5_client),
+            })
+            continue
+
+        check_retcode = getattr(check, "retcode", None)
+        if check_retcode not in (0, getattr(mt5_client, "TRADE_RETCODE_DONE", 10009)):
+            filling_attempts.append({
+                "type_filling": filling_mode,
+                "stage": "check",
+                "ok": False,
+                "retcode": check_retcode,
+                "check": check_payload,
+                "last_error": _last_error_payload(mt5_client),
+            })
+            continue
+
+        result = mt5_client.order_send(request)
+        if result is None:
+            filling_attempts.append({
+                "type_filling": filling_mode,
+                "stage": "send",
+                "ok": False,
+                "error": "order_send returned None",
+                "last_error": _last_error_payload(mt5_client),
+            })
+            continue
+
+        payload = _result_payload(result)
+        success = payload.get("retcode") == mt5_client.TRADE_RETCODE_DONE
+        attempt_payload = {
+            "type_filling": filling_mode,
+            "stage": "send",
+            "ok": success,
+            "result": payload,
+            "request": request,
+        }
+        filling_attempts.append(attempt_payload)
+
+        if success:
+            return {
+                "ok": True,
+                "result": payload,
+                "request": request,
+                "plan": entry_plan,
+                "attempts": filling_attempts,
+            }
+
+    last_attempt = filling_attempts[-1] if filling_attempts else None
+    error_message = "Order placement failed"
+    if last_attempt:
+        if last_attempt.get("error"):
+            error_message = last_attempt["error"]
+        elif last_attempt.get("result", {}).get("comment"):
+            error_message = last_attempt["result"]["comment"]
+        elif last_attempt.get("retcode"):
+            error_message = f"order_check failed with retcode {last_attempt['retcode']}"
+
     return {
-        "ok": payload.get("retcode") == mt5_client.TRADE_RETCODE_DONE,
-        "result": payload,
-        "request": request,
+        "ok": False,
+        "error": error_message,
+        "request": base_request,
         "plan": entry_plan,
+        "attempts": filling_attempts,
+        "last_error": _last_error_payload(mt5_client),
     }
 
 
@@ -330,7 +456,7 @@ def _modify_position_sl_tp(mt5_client, position, sl=None, tp=None):
         "sl": float(sl if sl is not None else position.sl),
         "tp": float(tp if tp is not None else position.tp),
         "magic": MAGIC,
-        "comment": "ATLAS manage SLTP",
+        "comment": "ATLAS_SLTP",
     }
     result = mt5_client.order_send(request)
     if result is None:
@@ -353,7 +479,7 @@ def _close_position(mt5_client, position, reason="manual_exit"):
         "price": float(tick.bid if position.type == mt5_client.POSITION_TYPE_BUY else tick.ask),
         "deviation": 30,
         "magic": MAGIC,
-        "comment": f"ATLAS {reason}",
+        "comment": "ATLAS_CLOSE",
         "type_time": mt5_client.ORDER_TIME_GTC,
         "type_filling": mt5_client.ORDER_FILLING_IOC,
     }
@@ -387,7 +513,7 @@ def _partial_close_position(mt5_client, position, symbol_info, close_fraction=PA
         "price": float(tick.bid if position.type == mt5_client.POSITION_TYPE_BUY else tick.ask),
         "deviation": 30,
         "magic": MAGIC,
-        "comment": "ATLAS partial scalp",
+        "comment": "ATLAS_PARTIAL",
         "type_time": mt5_client.ORDER_TIME_GTC,
         "type_filling": mt5_client.ORDER_FILLING_IOC,
     }
@@ -438,6 +564,9 @@ def manage_open_positions(mt5_client, positions, trade_state, symbol_info_by_nam
             "trailingStartR": TRAILING_START_R,
             "trailingDistanceR": TRAILING_DISTANCE_R,
             "partialCloseFraction": PARTIAL_CLOSE_FRACTION,
+            "minHoldSeconds": MIN_HOLD_SECONDS_DEFAULT,
+            "momentumExitMinR": MOMENTUM_EXIT_MIN_R,
+            "momentumExitGracePoints": MOMENTUM_EXIT_GRACE_POINTS,
         })
 
         entry_price = float(position.price_open)
@@ -462,9 +591,11 @@ def manage_open_positions(mt5_client, positions, trade_state, symbol_info_by_nam
             trailing_sl = current_price + risk * float(state.get("trailingDistanceR", TRAILING_DISTANCE_R))
             better_trailing = trailing_sl < sl - point * 30
 
-        hold_minutes = max(0.0, (time.time() - float(getattr(position, "time", time.time()) or time.time())) / 60.0)
+        hold_seconds = max(0.0, time.time() - float(getattr(position, "time", time.time()) or time.time()))
+        hold_minutes = hold_seconds / 60.0
         max_hold_bars = int(state.get("maxHoldBars", MAX_HOLD_BARS_DEFAULT) or MAX_HOLD_BARS_DEFAULT)
         max_hold_minutes = 10 if max_hold_bars <= 2 else (20 if max_hold_bars <= 4 else None)
+        min_hold_seconds = float(state.get("minHoldSeconds", MIN_HOLD_SECONDS_DEFAULT) or MIN_HOLD_SECONDS_DEFAULT)
         if max_hold_minutes is not None and hold_minutes >= max_hold_minutes:
             close_result = _close_position(mt5_client, position, reason="time_exit")
             if close_result.get("ok"):
@@ -479,8 +610,10 @@ def manage_open_positions(mt5_client, positions, trade_state, symbol_info_by_nam
 
         momentum_exit_enabled = bool(state.get("exitOnMomentumLoss", False))
         tick_open = float(getattr(position, "price_open", entry_price))
-        if momentum_exit_enabled and profit_distance < risk * 0.3:
-            if position.type == mt5_client.POSITION_TYPE_BUY and current_price <= tick_open + point * 20:
+        momentum_exit_min_r = float(state.get("momentumExitMinR", MOMENTUM_EXIT_MIN_R) or MOMENTUM_EXIT_MIN_R)
+        momentum_exit_grace_points = float(state.get("momentumExitGracePoints", MOMENTUM_EXIT_GRACE_POINTS) or MOMENTUM_EXIT_GRACE_POINTS)
+        if momentum_exit_enabled and hold_seconds >= min_hold_seconds and profit_distance < risk * momentum_exit_min_r:
+            if position.type == mt5_client.POSITION_TYPE_BUY and current_price <= tick_open - point * momentum_exit_grace_points:
                 close_result = _close_position(mt5_client, position, reason="momentum_exit")
                 if close_result.get("ok"):
                     management_events.append({
@@ -491,7 +624,7 @@ def manage_open_positions(mt5_client, positions, trade_state, symbol_info_by_nam
                     append_log("manage", f"Momentum exit executed for ticket {position.ticket}", close_result)
                     managed_positions.pop(position_key, None)
                     continue
-            elif position.type != mt5_client.POSITION_TYPE_BUY and current_price >= tick_open - point * 20:
+            elif position.type != mt5_client.POSITION_TYPE_BUY and current_price >= tick_open + point * momentum_exit_grace_points:
                 close_result = _close_position(mt5_client, position, reason="momentum_exit")
                 if close_result.get("ok"):
                     management_events.append({
@@ -636,6 +769,9 @@ def fetch_mt5_snapshot_and_signal_and_maybe_trade():
                     "trailingStartR": float(trade_result.get("plan", {}).get("trailingStartR", TRAILING_START_R)),
                     "trailingDistanceR": float(trade_result.get("plan", {}).get("trailingDistanceR", TRAILING_DISTANCE_R)),
                     "partialCloseFraction": float(trade_result.get("plan", {}).get("partialCloseFraction", PARTIAL_CLOSE_FRACTION)),
+                    "minHoldSeconds": float(trade_result.get("plan", {}).get("minHoldSeconds", MIN_HOLD_SECONDS_DEFAULT)),
+                    "momentumExitMinR": float(trade_result.get("plan", {}).get("momentumExitMinR", MOMENTUM_EXIT_MIN_R)),
+                    "momentumExitGracePoints": float(trade_result.get("plan", {}).get("momentumExitGracePoints", MOMENTUM_EXIT_GRACE_POINTS)),
                     "signalMode": signal.get("signalMode"),
                 }
                 trade_state["managedPositions"] = managed_positions
